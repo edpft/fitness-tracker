@@ -200,10 +200,10 @@ pub trait Walks {
     ) -> impl Future<Output = Option<Result<RunSummary, ExtractionError>>> + Send;
 
     /// Why walk `at` could hold something new.
-    fn expects(&self, at: usize) -> Expects {
-        let _ = at;
-        Expects::Anytime
-    }
+    ///
+    /// **No default**: one that said [`Expects::Anytime`] let a list of walks
+    /// that never asked its walks fetch every one of them every run (#810).
+    fn expects(&self, at: usize) -> Expects;
 
     /// Whether to fetch at all on `today`. Always, unless the stream says
     /// otherwise, as [`Daily`] does.

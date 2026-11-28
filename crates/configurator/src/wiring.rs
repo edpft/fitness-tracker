@@ -1707,6 +1707,12 @@ impl application::next::Walks for WalkList {
     async fn walk(&self, at: usize) -> Option<Result<RunSummary, ExtractionError>> {
         Some(self.0.get(at)?.extraction.extract().await)
     }
+
+    fn expects(&self, at: usize) -> Expects {
+        self.0
+            .get(at)
+            .map_or(Expects::Anytime, |walk| walk.expects.clone())
+    }
 }
 
 /// The last night worth asking Garmin about.
@@ -2604,6 +2610,55 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(days, expected);
+    }
+
+    /// **Each walk `next` is handed expects what its stream does** (#810):
+    /// the list while a gym session could have been performed, its sets and
+    /// files only once the list has landed something.
+    #[test]
+    fn next_is_told_what_each_garmin_walk_expects() {
+        use application::next::{Expects, Walks as _};
+        use domain::landing::LandingStream;
+
+        let told = with_garmin(async |_, store| {
+            let access = crate::config::SourceAccess::EmailPassword {
+                base_url: "http://127.0.0.1:9".to_owned(),
+                auth_base_url: "http://127.0.0.1:9".to_owned(),
+                email: "rider@example.com".to_owned(),
+                password: "not-a-real-password".to_owned(),
+                origin: crate::config::Origin::Stored,
+            };
+            let (recorded, daily) = super::garmin_records(Ok(access), store).expect("the records");
+            let recorded = recorded.walks.expect("access");
+            let daily = daily.walks.expect("access");
+            let mut told = Vec::new();
+            for at in 0..recorded.count() {
+                let stream = recorded.stream(at).expect("a stream").clone();
+                told.push((stream, recorded.expects(at)));
+            }
+            for at in 0..daily.count() {
+                let stream = daily.stream(at).expect("a stream").clone();
+                told.push((stream, daily.expects(at)));
+            }
+            told
+        });
+        for (stream, expects) in &told {
+            assert_eq!(expects, &super::expects(stream), "{stream}");
+        }
+        let activities =
+            LandingStream::try_from(GarminActivityLandingStore::STREAM).expect("a stream");
+        let after: Vec<String> = told
+            .iter()
+            .filter(|(_, expects)| expects == &Expects::After(activities.clone()))
+            .map(|(stream, _)| stream.to_string())
+            .collect();
+        assert_eq!(
+            after,
+            [
+                GarminExerciseSetLandingStore::STREAM,
+                GarminActivityFileLandingStore::STREAM
+            ]
+        );
     }
 
     /// **The days are whole through the day before the least of their walks'
