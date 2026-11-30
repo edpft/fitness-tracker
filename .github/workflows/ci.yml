@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install nix
-        uses: nixbuild/nix-quick-install-action@v35
+        uses: nixbuild/nix-quick-install-action@v36
         with:
           nix_conf: |
             keep-env-derivations = true
@@ -96,7 +96,7 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Install nix
-        uses: nixbuild/nix-quick-install-action@v35
+        uses: nixbuild/nix-quick-install-action@v36
         with:
           nix_conf: |
             keep-env-derivations = true
@@ -181,7 +181,7 @@ jobs:
 
       - name: Install nix
         if: ${{ env.UNCHANGED != 'true' }}
-        uses: nixbuild/nix-quick-install-action@v35
+        uses: nixbuild/nix-quick-install-action@v36
         with:
           nix_conf: |
             keep-env-derivations = true
@@ -317,7 +317,7 @@ jobs:
 
       # 2.31 rather than the action's default for the import trace below.
       - name: Install nix
-        uses: nixbuild/nix-quick-install-action@v35
+        uses: nixbuild/nix-quick-install-action@v36
         with:
           nix_version: 2.31.5
           nix_conf: |
