@@ -232,19 +232,29 @@ impl Arrangement for Diary {
     /// can't"*). Away Tuesday to Friday, Monday evening and Sunday morning are
     /// the harder gym session and the harder ride, and the mesocycle moves on.
     /// `ordinary` asks for the week as the pattern alone would have it.
+    ///
+    /// **The week before is read as its own free time arranges it** (#960), so
+    /// an alteration at the end of a week cannot reassign the roles at its
+    /// start.
     fn arranged(&self, containing: Date, ordinary: bool) -> Vec<ScheduledSlot> {
         let back = i64::from(containing.weekday().to_monday_zero_offset());
         let monday = containing
             .checked_sub(jiff::Span::new().days(back))
             .unwrap_or(containing);
-        let dates: Vec<Date> = (0..7)
-            .filter_map(|offset| monday.checked_add(jiff::Span::new().days(offset)).ok())
-            .collect();
-        let free: BTreeMap<TrainingSlot, SlotLength> = dates
-            .iter()
-            .flat_map(|date| self.free_on(*date, ordinary))
-            .collect();
-        let allocated = arrange::allocations(&free, Limits::STATED);
+        let dates = |from: i64| -> Vec<Date> {
+            (from..from + 7)
+                .filter_map(|offset| monday.checked_add(jiff::Span::new().days(offset)).ok())
+                .collect()
+        };
+        let free = |dates: &[Date]| -> BTreeMap<TrainingSlot, SlotLength> {
+            dates
+                .iter()
+                .flat_map(|date| self.free_on(*date, ordinary))
+                .collect()
+        };
+        let before = arrange::last_session(&free(&dates(-7)), Limits::STATED);
+        let dates = dates(0);
+        let allocated = arrange::allocations(&free(&dates), Limits::STATED, before);
 
         dates
             .iter()
@@ -494,7 +504,7 @@ impl Arrangement for Diary {
 
 /// A pattern's own week, arranged.
 fn allocated(pattern: &TrainingPattern) -> BTreeMap<TrainingSlot, Allocation> {
-    arrange::allocations(pattern.slots(), Limits::STATED)
+    arrange::ordinary_allocations(pattern.slots(), Limits::STATED)
 }
 
 /// One slot on one date, and whose it is.

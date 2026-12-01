@@ -24,9 +24,16 @@
 //!    full-body split of one or two gym sessions; three alternate their
 //!    primaries (#676), so a role is not this module's to give them.
 //!
-//! **A week is read as though it repeats**, so the gap before Monday's session
-//! is from the week's last. That is what makes Sunday morning to Monday evening
-//! a shorter recovery than Wednesday to Friday.
+//! **Choosing the slots reads a week as though it repeats**, so the gap before
+//! Monday's session is from the week's own last: which slots a week uses
+//! depends on that week's free time alone.
+//!
+//! **The roles read the week before as it was** (#960). The recovery before a
+//! week's first session is from the last session of the week before, as that
+//! week's own free time arranges it. That is what makes Sunday morning to
+//! Monday evening a shorter recovery than Wednesday to Friday — and it stays
+//! so when only the *following* Sunday moves to Saturday afternoon, which
+//! read as repeating gave Monday six parts of a day and the harder session.
 
 use std::collections::BTreeMap;
 
@@ -97,6 +104,25 @@ fn gaps_before(positions: &[usize]) -> Vec<usize> {
         .collect()
 }
 
+/// The parts of a day before each session, the first counted from `before`,
+/// the last session of the week before, or a whole week further back where
+/// that week had none.
+fn recovery(positions: &[usize], before: Option<usize>) -> Vec<usize> {
+    let mut previous = before;
+    positions
+        .iter()
+        .map(|at| {
+            let gap = match previous {
+                Some(earlier) if earlier < *at => at - earlier - 1,
+                Some(earlier) => at + PARTS_A_WEEK - earlier - 1,
+                None => at + PARTS_A_WEEK,
+            };
+            previous = Some(*at);
+            gap
+        })
+        .collect()
+}
+
 /// Every way of choosing `take` of `from`, in order.
 fn choices(from: &[TrainingSlot], take: usize) -> Vec<Vec<TrainingSlot>> {
     if take == 0 {
@@ -161,7 +187,9 @@ fn disciplines(slots: &[(TrainingSlot, SlotLength)]) -> (Vec<Discipline>, Option
     }
 }
 
-/// Which discipline and which session each free slot of a week takes.
+/// Which discipline and which session each free slot of a week takes, after a
+/// week whose last session was `before` ([`last_session`] of that week's free
+/// time).
 ///
 /// A slot the week does not use is not in the answer. A gym session is given
 /// no role where the gym has more than two, because which session each one is
@@ -170,7 +198,57 @@ fn disciplines(slots: &[(TrainingSlot, SlotLength)]) -> (Vec<Discipline>, Option
 pub fn arrange(
     free: &BTreeMap<TrainingSlot, SlotLength>,
     limits: Limits,
+    before: Option<TrainingSlot>,
 ) -> BTreeMap<TrainingSlot, (Discipline, Option<SessionRole>)> {
+    let chosen = choose(free, limits);
+    let (held, long_ride) = disciplines(&chosen);
+    let positions: Vec<usize> = chosen.iter().map(|(slot, _)| position(*slot)).collect();
+    let recovery = recovery(&positions, before.map(position));
+
+    let gym: Vec<usize> = held
+        .iter()
+        .enumerate()
+        .filter(|(_, discipline)| **discipline == Discipline::Gym)
+        .map(|(at, _)| at)
+        .collect();
+    // The later of two with equal recovery.
+    let harder_gym = gym
+        .iter()
+        .copied()
+        .max_by_key(|at| (recovery.get(*at).copied().unwrap_or(0), *at));
+
+    chosen
+        .iter()
+        .zip(&held)
+        .enumerate()
+        .map(|(at, ((slot, _), discipline))| {
+            let role = match discipline {
+                Discipline::Cycling if Some(at) == long_ride => Some(EASIER),
+                Discipline::Cycling => Some(HARDER),
+                Discipline::Gym if gym.len() > 2 => None,
+                Discipline::Gym if Some(at) == harder_gym => Some(HARDER),
+                Discipline::Gym => Some(EASIER),
+            };
+            (*slot, (*discipline, role))
+        })
+        .collect()
+}
+
+/// The last slot a week's free time is given a session in, which the week
+/// after counts its first recovery from.
+#[must_use]
+pub fn last_session(
+    free: &BTreeMap<TrainingSlot, SlotLength>,
+    limits: Limits,
+) -> Option<TrainingSlot> {
+    choose(free, limits).last().map(|(slot, _)| *slot)
+}
+
+/// The slots a week uses (rules 1 and 2), in order.
+fn choose(
+    free: &BTreeMap<TrainingSlot, SlotLength>,
+    limits: Limits,
+) -> Vec<(TrainingSlot, SlotLength)> {
     // Monday first, which `TrainingSlot` orders by, so equal days are adjacent
     // and the days that go are the last of the week.
     let mut days: Vec<Vec<TrainingSlot>> = Vec::new();
@@ -210,7 +288,7 @@ pub fn arrange(
     // balancing the rest**: a completely free week is six mornings, because
     // only the mornings give Saturday's long ride a longer slot, though
     // evenings from Tuesday would even out the gaps either side of Monday.
-    let chosen = weeks
+    weeks
         .into_iter()
         .map(|week| {
             let positions: Vec<usize> = week.iter().map(|slot| position(*slot)).collect();
@@ -231,40 +309,7 @@ pub fn arrange(
         })
         .max_by(|(left, _), (right, _)| left.cmp(right))
         .map(|(_, week)| week)
-        .unwrap_or_default();
-
-    let (held, long_ride) = disciplines(&chosen);
-    let positions: Vec<usize> = chosen.iter().map(|(slot, _)| position(*slot)).collect();
-    let recovery = gaps_before(&positions);
-
-    let gym: Vec<usize> = held
-        .iter()
-        .enumerate()
-        .filter(|(_, discipline)| **discipline == Discipline::Gym)
-        .map(|(at, _)| at)
-        .collect();
-    // The later of two with equal recovery, as Friday is in a week of Monday,
-    // Wednesday and Friday evenings with nothing on the Sunday.
-    let harder_gym = gym
-        .iter()
-        .copied()
-        .max_by_key(|at| (recovery.get(*at).copied().unwrap_or(0), *at));
-
-    chosen
-        .iter()
-        .zip(&held)
-        .enumerate()
-        .map(|(at, ((slot, _), discipline))| {
-            let role = match discipline {
-                Discipline::Cycling if Some(at) == long_ride => Some(EASIER),
-                Discipline::Cycling => Some(HARDER),
-                Discipline::Gym if gym.len() > 2 => None,
-                Discipline::Gym if Some(at) == harder_gym => Some(HARDER),
-                Discipline::Gym => Some(EASIER),
-            };
-            (*slot, (*discipline, role))
-        })
-        .collect()
+        .unwrap_or_default()
 }
 
 /// [`arrange`], as the allocations a week's slots carry.
@@ -272,9 +317,20 @@ pub fn arrange(
 pub fn allocations(
     free: &BTreeMap<TrainingSlot, SlotLength>,
     limits: Limits,
+    before: Option<TrainingSlot>,
 ) -> BTreeMap<TrainingSlot, Allocation> {
-    arrange(free, limits)
+    arrange(free, limits, before)
         .into_iter()
         .map(|(slot, (discipline, role))| (slot, Allocation { discipline, role }))
         .collect()
+}
+
+/// A pattern's own week, arranged: the ordinary week, so the week before it is
+/// the same week and its first recovery is from its own last session.
+#[must_use]
+pub fn ordinary_allocations(
+    free: &BTreeMap<TrainingSlot, SlotLength>,
+    limits: Limits,
+) -> BTreeMap<TrainingSlot, Allocation> {
+    allocations(free, limits, last_session(free, limits))
 }

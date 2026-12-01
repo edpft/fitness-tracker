@@ -22,24 +22,29 @@ fn free(slots: &[(Weekday, PartOfDay, SlotLength)]) -> BTreeMap<TrainingSlot, Sl
         .collect()
 }
 
-/// A week as the operator says it: "Monday evening: gym, easier".
+/// A week as the operator says it: "Monday evening: gym, easier", after an
+/// ordinary week, which ends on Sunday morning.
 fn said(free: &BTreeMap<TrainingSlot, SlotLength>) -> Vec<String> {
-    arrange(free, Limits::STATED)
-        .into_iter()
-        .map(|(slot, (discipline, role))| {
-            let session = match (
-                discipline,
-                role.map(domain::planner::SessionRole::intensity),
-            ) {
-                (Discipline::Cycling, Some(Relative::Lower)) => "long ride",
-                (Discipline::Cycling, _) => "ride, harder",
-                (Discipline::Gym, Some(Relative::Lower)) => "gym, easier",
-                (Discipline::Gym, Some(Relative::Higher)) => "gym, harder",
-                (Discipline::Gym, None) => "gym",
-            };
-            format!("{:?} {}: {session}", slot.weekday, slot.part)
-        })
-        .collect()
+    arrange(
+        free,
+        Limits::STATED,
+        Some(TrainingSlot::new(Sunday, Morning)),
+    )
+    .into_iter()
+    .map(|(slot, (discipline, role))| {
+        let session = match (
+            discipline,
+            role.map(domain::planner::SessionRole::intensity),
+        ) {
+            (Discipline::Cycling, Some(Relative::Lower)) => "long ride",
+            (Discipline::Cycling, _) => "ride, harder",
+            (Discipline::Gym, Some(Relative::Lower)) => "gym, easier",
+            (Discipline::Gym, Some(Relative::Higher)) => "gym, harder",
+            (Discipline::Gym, None) => "gym",
+        };
+        format!("{:?} {}: {session}", slot.weekday, slot.part)
+    })
+    .collect()
 }
 
 /// The ordinary week: Monday, Wednesday and Friday evenings, and the longer
@@ -165,7 +170,7 @@ fn a_day_takes_the_slot_that_keeps_its_neighbours_furthest_away() {
         (Saturday, Evening, Longer),
         (Sunday, Evening, Shorter),
     ]);
-    let used: Vec<TrainingSlot> = arrange(&week, Limits::STATED).into_keys().collect();
+    let used: Vec<TrainingSlot> = arrange(&week, Limits::STATED, None).into_keys().collect();
     assert!(
         used.contains(&TrainingSlot::new(Saturday, Evening)),
         "Saturday evening, not {used:?}"
@@ -255,4 +260,38 @@ fn a_holiday_that_moves_a_slot_moves_its_session() {
                     == Some(Relative::Higher))
     );
     assert!(diary.planned_slots_of(date(2026, 11, 6)).is_empty());
+}
+
+/// "Padel on Sunday", 2026-11-30: the week's Sunday morning becomes a shorter
+/// Saturday afternoon. Monday's recovery is from the Sunday morning of the
+/// ordinary week before, not from that Saturday, so Monday stays the easier
+/// gym session and Friday the harder (#960).
+#[test]
+fn an_alteration_at_the_end_of_a_week_keeps_the_roles_at_its_start() {
+    let diary = diary(vec![
+        away(
+            date(2026, 12, 5),
+            2,
+            free(&[(Saturday, Afternoon, Shorter)]),
+        )
+        .expect("padel"),
+    ])
+    .expect("the diary builds");
+    let gym: Vec<String> = (0..7)
+        .filter_map(|offset| {
+            date(2026, 11, 30)
+                .checked_add(jiff::Span::new().days(offset))
+                .ok()
+        })
+        .flat_map(|day| diary.planned_slots_of(day))
+        .filter(|slot| slot.discipline == Discipline::Gym)
+        .map(|slot| {
+            format!(
+                "{} {:?}",
+                slot.date,
+                slot.role.map(domain::planner::SessionRole::intensity)
+            )
+        })
+        .collect();
+    assert_eq!(gym, ["2026-11-30 Some(Lower)", "2026-12-04 Some(Higher)",]);
 }
