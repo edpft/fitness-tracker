@@ -227,6 +227,20 @@ impl Chain {
         })
     }
 
+    /// The whole programme a selection after `previous` is taken from: the
+    /// one the chain continues into, or, after a mesocycle that is not the
+    /// chain's own (a hold), the first it can start from. Build is published
+    /// whole, so a chain continuing into it takes no selection.
+    fn whole_after(self, previous: Option<Cycling>) -> Option<Whole> {
+        let mesocycles = self.mesocycles();
+        match previous {
+            Some(previous) if mesocycles.contains(&previous) => {
+                self.after(previous).and_then(Cycling::whole)
+            }
+            _ => mesocycles.into_iter().find_map(Cycling::whole),
+        }
+    }
+
     /// The mesocycle after one of its own, if it has one.
     fn after(self, previous: Cycling) -> Option<Cycling> {
         let mesocycles = self.mesocycles();
@@ -280,7 +294,8 @@ pub enum Cycling {
     Peak1,
     Peak2,
     /// `weeks` of a programme we split in two, chosen from the whole of it
-    /// after a lost week starts it again (#732): Peak, not Peak 1 or Peak 2.
+    /// where the chain does not fit the weeks left (#746): Peak, not Peak 1
+    /// or Peak 2.
     ///
     /// The operator, 2026-11-09: *"Peak 1 and Peak 2 don't really exist, the
     /// published programme is Peak, which is 8 weeks, we've just split it
@@ -294,6 +309,10 @@ pub enum Cycling {
     /// (#336): its first deload.
     Recovery,
 }
+
+/// The fewest weeks a selection runs: working weeks and a trough. One week
+/// left is a test week.
+const SHORTEST_SELECTION: u32 = 2;
 
 /// How many weeks a recovery mesocycle runs, in either discipline (#336).
 ///
@@ -346,14 +365,25 @@ impl Cycling {
     /// across a long holiday.
     ///
     /// Base 1, Build and Peak 1 need an entry test; Base 2 needs Base 1 and
-    /// Peak 2 needs Peak 1. A hold needs nothing, and nor does a selection,
-    /// which keeps the entry test of the mesocycle it started again from.
+    /// Peak 2 needs Peak 1. A selection needs an entry test, as the first
+    /// half it stands in for does. A hold needs nothing.
     pub fn may_follow(self, previous: Option<Self>) -> bool {
         match self {
-            Self::Hold { .. } | Self::Selection { .. } | Self::Recovery => true,
-            Self::Base1 | Self::Build | Self::Peak1 => previous.is_some_and(Self::ends_in_test),
+            Self::Hold { .. } | Self::Recovery => true,
+            Self::Base1 | Self::Build | Self::Peak1 | Self::Selection { .. } => {
+                previous.is_some_and(Self::ends_in_test)
+            }
             Self::Base2 => previous == Some(Self::Base1),
             Self::Peak2 => previous == Some(Self::Peak1),
+        }
+    }
+
+    /// The whole programme it is a half of, where it is one.
+    const fn whole(self) -> Option<Whole> {
+        match self {
+            Self::Base1 | Self::Base2 => Some(Whole::Base),
+            Self::Peak1 | Self::Peak2 => Some(Whole::Peak),
+            _ => None,
         }
     }
 
@@ -523,6 +553,14 @@ impl Macrocycle {
     ///    peak some other way;
     /// 6. otherwise a hold to the end of term.
     ///
+    /// **A selection replaces holding weeks, not a lone test week** (#746):
+    /// where 4–6 hold for a week or more, the rest of the term is instead a
+    /// selection of the whole programme the chain continues into, if it
+    /// publishes more weeks than are left. The operator, 2026-12-01: *"select
+    /// n microcycles from a mesocycle in the same way we select n sessions
+    /// from a microcycle."* A test week and then whole mesocycles is kept, as
+    /// the programme its author wrote.
+    ///
     /// **The chain's surplus weeks go into the hold before it**, so a term
     /// with fifteen weeks and a twelve-week chain holds for two and tests in
     /// the third, rather than testing at once and finding room for the rest
@@ -569,6 +607,11 @@ impl Macrocycle {
                 })
             })
             .unwrap_or_else(|| weeks.saturating_sub(1));
+        if holding > 0
+            && let Some(selection) = selection(chain, previous, weeks)
+        {
+            return Some(Concurrent::progressing(selection));
+        }
         Some(Concurrent::hold(holding))
     }
 
@@ -584,6 +627,17 @@ impl Macrocycle {
         self.next(chain, Some(concurrent.cycling()), end)
             .map(Concurrent::cycling)
     }
+}
+
+/// A selection of the whole programme the chain continues into after
+/// `previous`, filling the `weeks` left: `None` where there is no such
+/// programme, it may not follow `previous`, or it publishes no more weeks
+/// than are left.
+fn selection(chain: Chain, previous: Option<Cycling>, weeks: u32) -> Option<Cycling> {
+    let of = chain.whole_after(previous)?;
+    let selection = Cycling::Selection { of, weeks };
+    ((SHORTEST_SELECTION..of.weeks()).contains(&weeks) && selection.may_follow(previous))
+        .then_some(selection)
 }
 
 /// Whole weeks from one Monday to another, `None` if `to` is before `from`.

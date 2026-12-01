@@ -3,7 +3,7 @@
 use std::num::NonZeroU8;
 
 use domain::{
-    macrocycle::{Chain, Concurrent, Cycling, Macrocycle, Phase, Term},
+    macrocycle::{Chain, Concurrent, Cycling, Macrocycle, Phase, Term, Whole},
     plan::Span,
     schedule::{Holidays, PublicHoliday, SchoolHoliday, SchoolHolidayKind},
 };
@@ -159,27 +159,73 @@ fn tests_on_21_september_run_build_then_peak_to_the_end_of_term() {
     assert_eq!(third, Some(Concurrent::progressing(Cycling::Peak2)));
 }
 
-/// **Scenario 2 of #222: the entry tests slip to w/c 28 September.** Peak 1
-/// would fit on 2 November, but nothing ending in tests fits after it, so both
-/// disciplines hold for two weeks and test w/c 16 November. Build opens from
-/// those tests and ends the term.
+/// **Scenario 2 of #222, as #746 amends it: the entry tests slip to w/c 28
+/// September.** Peak 1 and Peak 2 do not fit the seven weeks left on 2
+/// November, and whole mesocycles fit only after two holding weeks, so the
+/// rest of the term is Peak, 7 of its 8, ending in the tests w/c 14 December.
 #[test]
-fn tests_on_28_september_hold_in_november_and_build_again() {
+fn tests_on_28_september_select_seven_of_peaks_eight_in_november() {
     let autumn = autumn_2026().expect("autumn 2026");
     let chain = Chain::BuildThenPeak;
 
     let first = autumn.next(chain, Some(Cycling::Hold { holding: 0 }), date(2026, 10, 5));
     assert_eq!(first, Some(Concurrent::progressing(Cycling::Build)));
 
-    let held = autumn.next(chain, Some(Cycling::Build), date(2026, 11, 2));
-    assert_eq!(held, Some(Concurrent::hold(2)));
-
-    let last = autumn.next(
-        chain,
-        Some(Cycling::Hold { holding: 2 }),
-        date(2026, 11, 23),
+    let selected = autumn.next(chain, Some(Cycling::Build), date(2026, 11, 2));
+    assert_eq!(
+        selected,
+        Some(Concurrent::progressing(Cycling::Selection {
+            of: Whole::Peak,
+            weeks: 7
+        }))
     );
-    assert_eq!(last, Some(Concurrent::progressing(Cycling::Build)));
+    assert_eq!(
+        selected.and_then(|selected| autumn.following(chain, selected, date(2026, 11, 2))),
+        Some(Cycling::Recovery),
+        "it runs to the end of term"
+    );
+}
+
+/// **A selection replaces holding weeks, not a lone test week** (#746). After
+/// Build, a test week and then whole mesocycles is kept; whole mesocycles only
+/// after holding weeks give way to a selection of Peak.
+#[test]
+fn a_selection_replaces_holding_weeks_but_not_a_test_week() {
+    let autumn = autumn_2026().expect("autumn 2026");
+    let chain = Chain::BuildThenPeak;
+    let after_build = |start| autumn.next(chain, Some(Cycling::Build), start);
+    let peak = |weeks| {
+        Some(Concurrent::progressing(Cycling::Selection {
+            of: Whole::Peak,
+            weeks,
+        }))
+    };
+
+    assert_eq!(
+        after_build(date(2026, 10, 19)),
+        Some(Concurrent::progressing(Cycling::Peak1)),
+        "nine weeks: Peak 1, a test week, then Build"
+    );
+    assert_eq!(after_build(date(2026, 11, 2)), peak(7), "seven weeks");
+    assert_eq!(after_build(date(2026, 11, 9)), peak(6), "six weeks");
+    assert_eq!(
+        after_build(date(2026, 11, 16)),
+        Some(Concurrent::hold(0)),
+        "five weeks: a test week, then Build"
+    );
+}
+
+/// **A selection needs an entry test**, as the first half it stands in for
+/// does: after Base 1, which has none, the term still holds.
+#[test]
+fn a_selection_needs_an_entry_test() {
+    let selection = Cycling::Selection {
+        of: Whole::Base,
+        weeks: 6,
+    };
+    assert!(!selection.may_follow(Some(Cycling::Base1)));
+    assert!(!selection.may_follow(None));
+    assert!(selection.may_follow(Some(Cycling::Build)));
 }
 
 /// **A term starts from the entry tests**: nothing carries across the
@@ -239,8 +285,11 @@ fn nothing_is_committed_that_runs_into_christmas() {
     let three = autumn.next(chain, Some(Cycling::Build), date(2026, 11, 30));
     assert_eq!(
         three,
-        Some(Concurrent::hold(2)),
-        "a hold to the end of term"
+        Some(Concurrent::progressing(Cycling::Selection {
+            of: Whole::Peak,
+            weeks: 3
+        })),
+        "three weeks of Peak to the end of term, not a hold"
     );
 }
 
