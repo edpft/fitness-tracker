@@ -6,17 +6,19 @@
 //! against one another. A test week in one discipline falls on a test week or a
 //! deload in the other (decision 0034).
 //!
-//! **Each provider supplies its own test microcycle from its own material**, and
-//! neither borrows a generic one. SBS's is its microcycle four — the taper and
-//! the one-repetition maximum. Peloton's is Build Your Power Zones's microcycle five —
-//! the FTP warm-up and test pair with the endurance riding around it.
+//! **Each programme gives its own test week from its own material** (#794), and
+//! neither borrows a generic one. *Squat 2x Int*'s is its taper and
+//! one-repetition maximum. The cycling side's is the first programme of the
+//! pairing's: Build's fifth week, the FTP warm-up and test pair with the
+//! endurance riding around it, or Base's first deload with its shorter ride
+//! replaced by the test.
 //!
 //! **It asks rather than takes flags** (the operator, 2026-09-05: `plan` "needs
 //! to be a wizard"), because choosing the providers, the primary lift and the
 //! cycling pairing is not a thing to remember the spelling of.
 //!
 //! **It authors the cycling side of a plan, and only that.** Four mesocycles are
-//! written — the FTP test microcycle, then the three of four — after which
+//! written — the test week, then the three of four — after which
 //! `cycling next` needs no flags and reads no network.
 //!
 //! **The plan is written whole even so** (issue #86). What is already authored
@@ -30,19 +32,19 @@
 use domain::planner::Arrangement as _;
 
 use application::{
-    Authored, DiaryStore, PlanAuthor as _, PlanStore as _, PublishedCycling, PublishedRead,
+    Authored, DiaryStore, PlanAuthor as _, PlanStore as _, PublishedCycling,
     published::{self, BuildError},
 };
 use configurator::{access::Peloton, store::Store};
 use domain::{
-    cycling::{Answer, CyclingMesocycle},
+    cycling::{Answer, CyclingMesocycle, CyclingProgramme, CyclingProvenance, ProvidedWeek},
     gym::exercise::RepsExercise,
     macrocycle::PROGRESSIONS,
     normalised::OperatorZone,
     plan::{Mesocycles, Plan, PlanName},
     planner::Discipline,
     prescription::{PrimaryPattern, sbs},
-    provider::{ExternalProgramme, ProgrammeName, Provider},
+    provider::{ExternalProgramme, MesocycleProvider as _, ProgrammeName, Provider},
 };
 use jiff::civil::{Date, Weekday};
 
@@ -64,9 +66,6 @@ struct GymProvider {
     /// `sbs-n`: a name below the plan is the publisher's (issue #86).
     programme: &'static str,
     pattern: PrimaryPattern,
-    /// Which of its microcycles the entry test is taken from. *Squat 2x Int* µ4
-    /// is a taper and a one-repetition maximum, which is what a block opens on.
-    test_microcycle: u32,
 }
 
 /// The gym providers this build holds.
@@ -75,7 +74,6 @@ const GYM_PROVIDERS: [GymProvider; 1] = [GymProvider {
     provider: "Stronger By Science",
     programme: "Squat 2x Int",
     pattern: PrimaryPattern::KneeDominant,
-    test_microcycle: sbs::WEEKS,
 }];
 
 /// One cycling mesocycle, named, with what it answers.
@@ -83,12 +81,12 @@ struct Offered<'a> {
     name: String,
     own: usize,
     answer: Option<Answer>,
-    from: &'a PublishedRead,
+    from: &'a CyclingProgramme,
 }
 
 /// Each mesocycle of a programme, named as the wizard lists it.
-fn offered(read: &PublishedRead, microcycles: usize, sessions: usize) -> Vec<Offered<'_>> {
-    published::mesocycles_of(read, microcycles, sessions)
+fn offered(read: &CyclingProgramme, microcycles: usize, sessions: usize) -> Vec<Offered<'_>> {
+    read.mesocycles(microcycles, sessions)
         .into_iter()
         .map(|one| Offered {
             name: format!("{} {}", read.from.name(), one.index + 1),
@@ -193,23 +191,24 @@ pub async fn generate(
     for which in pairing.programmes {
         read.push(fetch(store, peloton, which).await?);
     }
-    // **The test programme is read whichever pairing is chosen**, because it is
-    // a programme in its own right rather than a microcycle borrowed from one of
-    // them. Every cycling block opens by measuring FTP.
-    let testing = fetch(store, peloton, PublishedCycling::Test).await?;
+    // **The test week is the first programme's** (#794): it is what runs
+    // after it, and every cycling block opens by measuring FTP.
+    let testing = read
+        .first()
+        .ok_or_else(|| Failure::message("the pairing names no programme", exit::USAGE))?;
+    let test = testing.test_week(sessions);
 
     let offered: Vec<Offered> = read
         .iter()
         .flat_map(|one| offered(one, microcycles, sessions))
         .collect();
-    let test = published::test_microcycle(&testing, sessions);
 
     report(
         &offered,
         gym,
         lift.name(),
         start,
-        test.is_some(),
+        test.is_some().then(|| testing.from.name().to_string()),
         microcycles,
     );
 
@@ -225,8 +224,7 @@ pub async fn generate(
         gym,
         lift,
         &riding_days,
-        test.as_ref()
-            .map(|sessions| (&testing, sessions.as_slice())),
+        test.as_ref().map(|week| (testing, week)),
         &taken,
     )
     .await
@@ -290,7 +288,7 @@ async fn fetch(
     store: &Store,
     peloton: Option<&Peloton>,
     which: PublishedCycling,
-) -> Result<PublishedRead, Failure> {
+) -> Result<CyclingProgramme, Failure> {
     configurator::cycling::published(store, peloton, which)
         .await
         .map_err(|error| Failure::message(error.to_string(), exit::SOURCE))
@@ -299,18 +297,24 @@ async fn fetch(
 /// A mesocycle of the programme read, or why it would not build.
 fn build(
     start: Date,
-    read: &PublishedRead,
+    read: &CyclingProgramme,
     microcycles: &[u32],
     sessions: &[u32],
     riding_days: &[Weekday],
 ) -> Result<CyclingMesocycle, Failure> {
-    published::build(start, read, microcycles, sessions, riding_days).map_err(|error| match error {
+    published::build(start, read, microcycles, sessions, riding_days)
+        .map_err(|error| failed(&error))
+}
+
+/// Why a mesocycle would not build, as the wizard reports it.
+fn failed(error: &BuildError) -> Failure {
+    match error {
         BuildError::TooFewDays { .. } => {
             Failure::message(format!("{error}: fitness schedule add"), exit::USAGE)
         }
         BuildError::Source(_) => Failure::message(error.to_string(), exit::SOURCE),
-        BuildError::Unbuildable { .. } => Failure::usage(&error),
-    })
+        BuildError::Unbuildable { .. } => Failure::usage(error),
+    }
 }
 
 /// Write the plan: both programmes, and every mesocycle in them.
@@ -328,7 +332,7 @@ async fn author(
     provider: &GymProvider,
     lift: RepsExercise,
     riding_days: &[Weekday],
-    test: Option<(&PublishedRead, &[u32])>,
+    test: Option<(&CyclingProgramme, &ProvidedWeek)>,
     taken: &[&Offered<'_>],
 ) -> Result<(), Failure> {
     println!();
@@ -375,29 +379,11 @@ async fn author(
             lift,
             published: &published,
             progressions: PROGRESSIONS,
-            test_microcycle: provider.test_microcycle,
         },
     )
     .await?;
 
-    let mut at = start;
-    let mut mesocycles = Vec::new();
-
-    if let Some((read, sessions)) = test {
-        mesocycles.push(build(at, read, &[1], sessions, riding_days)?);
-        at = week_after(at, 1)?;
-    }
-    for one in taken {
-        let Some(answer) = &one.answer else { continue };
-        mesocycles.push(build(
-            at,
-            one.from,
-            &answer.microcycles,
-            &answer.sessions,
-            riding_days,
-        )?);
-        at = week_after(at, answer.microcycles.len())?;
-    }
+    let mesocycles = laid_out(start, test, taken, riding_days)?;
 
     let reported: Vec<(String, usize, Date)> = mesocycles
         .iter()
@@ -445,6 +431,45 @@ async fn author(
     Ok(())
 }
 
+/// The cycling side, laid end to end from `start`: the test week, then each
+/// mesocycle taken.
+fn laid_out(
+    start: Date,
+    test: Option<(&CyclingProgramme, &ProvidedWeek)>,
+    taken: &[&Offered<'_>],
+    riding_days: &[Weekday],
+) -> Result<Vec<CyclingMesocycle>, Failure> {
+    let mut at = start;
+    let mut mesocycles = Vec::new();
+
+    if let Some((read, week)) = test {
+        mesocycles.push(
+            published::provided_week(
+                CyclingProvenance::Test(read.from.clone()),
+                at,
+                week,
+                1,
+                riding_days,
+            )
+            .map_err(|error| failed(&error))?,
+        );
+        at = week_after(at, 1)?;
+    }
+    for one in taken {
+        let Some(answer) = &one.answer else { continue };
+        mesocycles.push(build(
+            at,
+            one.from,
+            &answer.microcycles,
+            &answer.sessions,
+            riding_days,
+        )?);
+        at = week_after(at, answer.microcycles.len())?;
+    }
+
+    Ok(mesocycles)
+}
+
 /// The plan with these mesocycles as its two programmes.
 ///
 /// **The cycling side is replaced whole, and the gym side carried through.**
@@ -486,7 +511,7 @@ fn report(
     gym: &GymProvider,
     lift: &str,
     start: Date,
-    tests: bool,
+    test: Option<String>,
     microcycles: usize,
 ) {
     println!("\nwhat each cycling mesocycle answers\n");
@@ -516,14 +541,12 @@ fn report(
 
     println!("\n{}, {} — {lift}\n", gym.provider, gym.programme);
     println!("  {:>2}  {:<12}{:<32}cycling", "µ", "w/c", "gym");
-    // **A standalone programme on both sides**, and neither row names a
-    // microcycle of the block that follows it: the gym's is a `test` programme
-    // and cycling's is *Power Zone test*.
-    let test = if tests {
-        format!("{} µ1 — the FTP test", configurator::rides::TEST_PROGRAMME)
-    } else {
-        "—".to_owned()
-    };
+    // **Each programme's own test week** (#794), and neither row names a
+    // microcycle of the block that follows it.
+    let test = test.map_or_else(
+        || "—".to_owned(),
+        |programme| format!("test week of {programme} — the FTP test"),
+    );
     println!("   0  {start}  {:<32}{test}", "Entry test — the 1RM test");
 
     let usable: Vec<&Offered> = offered.iter().filter(|one| one.answer.is_some()).collect();
@@ -555,7 +578,7 @@ fn report(
             // theirs — and this printed the wrong one until 2026-09-07. What
             // they answer is the table above, which still names them.
             let ridden = answer.microcycles.get(index).copied().unwrap_or_default();
-            let riding = if published::measures(one.from, ridden, &answer.sessions) {
+            let riding = if one.from.measures(ridden, &answer.sessions) {
                 format!("{} µ{within} — the FTP test", one.name)
             } else {
                 format!("{} µ{within}", one.name)

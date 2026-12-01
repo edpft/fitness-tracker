@@ -41,7 +41,7 @@ pub use mapping::{
 pub use provider::PelotonProgrammes;
 pub use samples::{PelotonWorkoutSamples, SamplePage};
 pub use sessions::group;
-pub use skeleton::{POWER_ZONE_TEST, Placement, Skeleton};
+pub use skeleton::{Placement, Skeleton};
 pub use stack::{PelotonRideDestination, PelotonStack, Stacked, join_token};
 pub use translate::PelotonSessionTranslator;
 pub use workouts::{PelotonWorkouts, WorkoutPage};

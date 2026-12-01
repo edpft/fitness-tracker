@@ -355,7 +355,7 @@ fn to_a_test() -> Result<domain::plan::Plan, Box<dyn std::error::Error>> {
             Date::constant(2026, 8, 31),
             domain::prescription::authored::Shape::Test {
                 reps: domain::measure::RepCount::new(1)?,
-                provided: None,
+                programme: None,
                 // Read off the record, which is what a test after a block does.
                 asserted: None,
             },

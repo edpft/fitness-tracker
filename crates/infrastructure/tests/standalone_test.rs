@@ -30,7 +30,7 @@ use domain::prescription::{
     Anchor, AnchorProvenance, DerivedFrom, EntryTest, PrescribedItem, SlotId, WeekKind,
     authored::Shape,
 };
-use domain::provider::{ExternalProgramme, ProvidedFrom};
+use domain::provider::ExternalProgramme;
 use infrastructure::{
     HevySessionAccountReader, HevySessionTranslator, HevyWorkoutLandingStore,
     SqliteExerciseHistory, SqliteExtractionRunLog, SqliteGenerationParameterStore,
@@ -152,7 +152,7 @@ fn test_mesocycle() -> Result<domain::prescription::GymMesocycle, Box<dyn std::e
             reps: domain::measure::RepCount::new(1)?,
             // A week that exists only to measure a lift before something else
             // begins was written by nobody.
-            provided: None,
+            programme: None,
             // Nothing asserted: what the lift is at by then is read off the
             // record, which is the ordinary case.
             asserted: None,
@@ -468,9 +468,9 @@ const TAPER_GRAMS: u64 = 70_000;
 
 /// A test week taken from a published programme, target declared.
 ///
-/// **µ4, because that is the only microcycle an entry test can be.** *Squat 2x
-/// Int* µ4 is a taper and a one-repetition maximum; the test is the second of
-/// those, and the week's other session is the first.
+/// **Squat 2x Int's test week**, which its chart says is its taper and
+/// one-repetition maximum: the test is the second of those, and the week's
+/// other session is the first (#794).
 fn provided_test() -> Result<domain::prescription::GymMesocycle, Box<dyn std::error::Error>> {
     let published = ExternalProgramme::new(
         "Stronger By Science".to_owned().try_into()?,
@@ -480,7 +480,7 @@ fn provided_test() -> Result<domain::prescription::GymMesocycle, Box<dyn std::er
         Date::constant(2026, 8, 31),
         Shape::Test {
             reps: domain::measure::RepCount::new(1)?,
-            provided: Some(ProvidedFrom::new(published, vec![4])?),
+            programme: Some(published),
             // Asserted, because a plan's opening week has nothing before it to
             // read an anchor from.
             asserted: Some(Anchor::new(
@@ -650,7 +650,7 @@ async fn held_after_the_test()
         Date::constant(2026, 6, 29),
         Shape::Test {
             reps: domain::measure::RepCount::new(1)?,
-            provided: None,
+            programme: None,
             asserted: None,
         },
     )?;

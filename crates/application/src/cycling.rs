@@ -377,13 +377,13 @@ where
         let (mesocycle, due) = next_ride(&store, from, &week, diary, &missed).await?;
 
         let (next, published) = match due {
-            // A recovery week's ride is its provider's (#336), not a holding
-            // ride chosen here.
+            // A recovery or test week's ride is its provider's (#336, #794),
+            // not a holding ride chosen here.
             Due::Ride(next) => {
                 let published = match mesocycle.provenance() {
-                    CyclingProvenance::Provided(from) | CyclingProvenance::Recovery(from) => {
-                        Some(from.name().clone())
-                    }
+                    CyclingProvenance::Provided(from)
+                    | CyclingProvenance::Recovery(from)
+                    | CyclingProvenance::Test(from) => Some(from.name().clone()),
                     CyclingProvenance::Assembled => None,
                 };
                 (next, published)

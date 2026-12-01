@@ -58,7 +58,7 @@ fn test_week(start: Date, skipping: &[Skip]) -> Fallible<GymMesocycle> {
         Shape::Test {
             reps: RepCount::new(1)?,
             asserted: None,
-            provided: None,
+            programme: None,
         },
     )?;
     Ok(mesocycle::authoring(answers, skipping)??)

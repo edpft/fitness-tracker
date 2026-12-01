@@ -53,7 +53,7 @@ use crate::{
         schedule::{Calendar, InvalidCalendar, Skip},
         shape::SlotId,
     },
-    provider::ProvidedFrom,
+    provider::ExternalProgramme,
 };
 
 /// What is being tested, and how it is being measured.
@@ -119,13 +119,14 @@ pub struct Test {
     fills: SlotFills,
     /// One week, always: [`Test::new`] builds it and nothing else may.
     calendar: Calendar,
-    /// Which microcycle of which published programme this week is, where it is
-    /// one.
+    /// The programme whose test week this is, where one gave it (#794).
     ///
-    /// **Optional, unlike a progression's.** *Squat 2x Int Entry Test* is a week
-    /// its publisher wrote; a week that exists only to measure a lift before
-    /// something else begins was written by nobody, and may not claim otherwise.
-    provided: Option<ProvidedFrom>,
+    /// **The programme, never a microcycle of it.** Which of its weeks it tests
+    /// in is the programme's to say (operator, 2026-11-12), so the record names
+    /// the kind of week and who gave it. **Optional, unlike a progression's**: a
+    /// week that exists only to measure a lift before something else begins was
+    /// given by nobody, and may not claim otherwise.
+    programme: Option<ExternalProgramme>,
     /// The anchor this week's own loads are shares of, where nothing before it
     /// can supply one.
     ///
@@ -207,7 +208,7 @@ impl Test {
         tested: Tested,
         fills: SlotFills,
         calendar: Calendar,
-        provided: Option<ProvidedFrom>,
+        programme: Option<ExternalProgramme>,
         asserted: Option<Anchor>,
     ) -> Result<Self, InconsistentMesocycle> {
         Self::check(tested, &fills, &calendar)?;
@@ -215,7 +216,7 @@ impl Test {
             tested,
             fills,
             calendar,
-            provided,
+            programme,
             asserted,
         })
     }
@@ -233,7 +234,7 @@ impl Test {
         tested: Tested,
         fills: SlotFills,
         calendar: Calendar,
-        provided: Option<ProvidedFrom>,
+        programme: Option<ExternalProgramme>,
         asserted: Option<Anchor>,
     ) -> Result<Self, InconsistentMesocycle> {
         Self::check(tested, &fills, &calendar)?;
@@ -241,7 +242,7 @@ impl Test {
             tested,
             fills,
             calendar,
-            provided,
+            programme,
             asserted,
         })
     }
@@ -287,9 +288,9 @@ impl Test {
         Ok(())
     }
 
-    /// Which microcycle of which published programme this week is.
-    pub const fn provided(&self) -> Option<&ProvidedFrom> {
-        self.provided.as_ref()
+    /// The programme whose test week this is.
+    pub const fn programme(&self) -> Option<&ExternalProgramme> {
+        self.programme.as_ref()
     }
 
     /// What is being tested, whole.

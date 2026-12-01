@@ -405,7 +405,9 @@ fn a_delivered_ride(on: Date) -> Fallible<DeliveredRide> {
     Ok(DeliveredRide {
         prescribed_for: on,
         destination: peloton()?,
-        programme: Some(ProgrammeName::try_from("Power Zone test".to_owned())?),
+        programme: Some(ProgrammeName::try_from(
+            "Build Your Power Zones".to_owned(),
+        )?),
         microcycle: 1,
         session: SessionPosition::new(1)?,
         classes: NonEmpty::of(
@@ -439,7 +441,7 @@ fn a_delivered_ride_keeps_every_class_that_went() {
     assert!(held.wrote("9cc35942"), "and the cool-down chosen for it");
     assert_eq!(
         held.programme.as_ref().map(ProgrammeName::as_str),
-        Some("Power Zone test")
+        Some("Build Your Power Zones")
     );
 }
 

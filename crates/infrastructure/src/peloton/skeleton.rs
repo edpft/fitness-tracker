@@ -158,54 +158,30 @@ pub fn peak_your_power_zones() -> Vec<Placement> {
         .collect()
 }
 
-/// How many microcycles *Build Your Power Zones* runs, and so which of them the test
-/// programme was copied from: its last.
-const BUILD_MICROCYCLES: u8 = 5;
-
-/// *Power Zone test* — one microcycle, and a programme in its own right.
+/// Peloton's FTP test: the warm-up and test pair, as *Build Your Power Zones*
+/// places them in the last session of its fifth week.
 ///
-/// **A test microcycle is a standalone programme, not a microcycle borrowed
-/// from another one.** The operator, 2026-09-05:
-///
-/// > "my idea was to copy the 5th microcycle of Build into a standalone Power
-/// > Zone test programme. this is also what I intended with the standalone SBS
-/// > test. so, the tool shouldn't be able to confuse it with the actual 5th
-/// > microcycle of the Build programme because, even though it's exactly the
-/// > same classes, it's a separate thing."
-///
-/// It is the same rule the gym already follows: `autumn-entry-test` is a `test`
-/// programme of its own and not "SBS µ4". Without it the autumn authored *Power
-/// Zone Build µ5* twice — once as the opening test week and again five weeks
-/// later as the deload closing the first mesocycle — and nothing in the record
-/// could tell the two apart.
-///
-/// **Derived from Build rather than restated**, so one list of class ids is
-/// kept in step rather than two. What makes it a separate thing is its name and
-/// its own numbering, which is exactly what the operator said is separate about
-/// it; the classes really are the same classes.
+/// **Data, not a test week** (#794). Which week a programme tests in is the
+/// programme's to say, in `domain`; this is only which classes Peloton's FTP
+/// test is, for a programme that places none of its own. Base places none, and
+/// its test week replaces a ride with these.
 #[must_use]
-pub fn power_zone_test() -> Vec<Placement> {
+pub fn ftp_test() -> Vec<Placement> {
     BUILD_YOUR_POWER_ZONES_PLACEMENTS
         .iter()
-        .filter(|placed| placed.microcycle == BUILD_MICROCYCLES)
-        .map(|placed| at(1, placed.session, placed.class_id))
+        .filter(|placed| placed.microcycle == 5 && placed.session == 3)
+        .map(|placed| at(1, 1, placed.class_id))
         .collect()
 }
 
-/// What the standalone test programme is called.
-///
-/// Named here because it is the name the authored record carries, and a name
-/// spelled twice is a name that drifts.
-pub const POWER_ZONE_TEST: &str = "Power Zone test";
-
 /// Every programme this build can pull a mesocycle from.
 ///
-/// Peak and the test programme are absent from this list and reached through
-/// [`peak_your_power_zones`] and [`power_zone_test`], because their placements
-/// are derived rather than stated. A caller wanting all of them joins them.
+/// Peak is absent from this list and reached through [`peak_your_power_zones`],
+/// because its placements are derived rather than stated. A caller wanting all
+/// of them joins them.
 pub const SKELETONS: [Skeleton; 2] = [BOOST_YOUR_BASE, BUILD_YOUR_POWER_ZONES];
 
-/// Every class any programme here places, the test programme's included.
+/// Every class any programme here places.
 ///
 /// **What a substitute is not** (#436): a programme's own classes are kept for
 /// the first round of the next cycle, so none of them stands in for another.
@@ -215,7 +191,6 @@ pub fn placed() -> std::collections::BTreeSet<&'static str> {
         .iter()
         .flat_map(|skeleton| skeleton.placements().iter().copied())
         .chain(peak_your_power_zones())
-        .chain(power_zone_test())
         .map(|placed| placed.class_id)
         .collect()
 }

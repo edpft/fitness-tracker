@@ -29,12 +29,12 @@ use application::{
     OvernightHrvHistory, Performances, PerformedCyclingSessions, PerformedGymSessions,
     PerformedSessionLog, PlanStore, PlayedPadelSession, PlayedPadelSessions, PrescribedWorkoutId,
     PrescribedWorkoutStore, PrescriptionDeliveryStore, PrescriptionLifecycle, ProgressionStore,
-    PublishedCycling, PublishedProgrammes, PublishedRead, PulseWaveVelocityHistory, RawExtent,
-    Reached, Reading, Reads, RecordedDevices, RefusalStore, RenderingDigest,
-    RestingHeartRateHistory, ResumptionPointStore, Revision, Revisions, RiddenSession,
-    RiddenSessionLog, RiddenVenues, RideDestination, Served, SessionOrdinal, SleepHistory,
-    SourceError, Standalone, StandaloneClasses, StoreError, StressHistory, TrainingDone,
-    WearRecord, WeighInHistory, WorkoutStore,
+    PublishedCycling, PublishedProgrammes, PulseWaveVelocityHistory, RawExtent, Reached, Reading,
+    Reads, RecordedDevices, RefusalStore, RenderingDigest, RestingHeartRateHistory,
+    ResumptionPointStore, Revision, Revisions, RiddenSession, RiddenSessionLog, RiddenVenues,
+    RideDestination, Served, SessionOrdinal, SleepHistory, SourceError, Standalone,
+    StandaloneClasses, StoreError, StressHistory, TrainingDone, WearRecord, WeighInHistory,
+    WorkoutStore,
     graph::{Calendar, Generation, Node, Table},
 };
 use domain::analytical::Weighed;
@@ -872,7 +872,7 @@ spanned! {
     PublishedProgrammes where Input {
     }
     held {
-            fn read(&self, which: PublishedCycling) -> Result<PublishedRead, SourceError> on |adapter| declared(adapter);
+            fn read(&self, which: PublishedCycling) -> Result<domain::cycling::CyclingProgramme, SourceError> on |adapter| declared(adapter);
     }
     at_once {
             fn which(&self, programme: &ExternalProgramme) -> Option<PublishedCycling>;

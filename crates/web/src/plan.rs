@@ -111,6 +111,7 @@ fn cycling_programme(provenance: &CyclingProvenance) -> String {
     match provenance {
         CyclingProvenance::Provided(programme) => programme.name().to_string(),
         CyclingProvenance::Recovery(_) => "Recovery week".to_owned(),
+        CyclingProvenance::Test(_) => "Test week".to_owned(),
         CyclingProvenance::Assembled => "Holding microcycle".to_owned(),
     }
 }
@@ -189,13 +190,19 @@ mod tests {
         Macrocycle {
             name: PlanName::try_from("2026-autumn").expect("a name"),
             mesocycles: vec![
-                ridden(
-                    1,
-                    date(2026, 9, 14),
-                    1,
-                    "Power Zone test",
-                    MesocycleState::Completed,
-                ),
+                Mesocycle {
+                    cycling: Some(CyclingProvenance::Test(ExternalProgramme::new(
+                        Provider::try_from("Peloton").expect("a provider"),
+                        ProgrammeName::try_from("Build Your Power Zones").expect("a programme"),
+                    ))),
+                    ..ridden(
+                        1,
+                        date(2026, 9, 14),
+                        1,
+                        "Build Your Power Zones",
+                        MesocycleState::Completed,
+                    )
+                },
                 ridden(
                     2,
                     date(2026, 9, 28),
@@ -233,6 +240,7 @@ mod tests {
             shown.contains("Mesocycle 1 · 14 Sep to 20 Sep · completed"),
             "{shown}"
         );
+        assert!(shown.contains("Test week"), "{shown}");
         assert!(
             shown.contains(
                 r#"<div class="mesocycle now"><p class="when">Mesocycle 3 · 26 Oct to 22 Nov · in progress"#
