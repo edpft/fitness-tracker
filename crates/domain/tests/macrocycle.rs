@@ -307,3 +307,51 @@ fn every_mesocycle_committed_through_the_term_ends_by_the_transition() {
         }
     }
 }
+
+/// **A hold's test week is the entry test of what runs after it** (#794), so
+/// the macrocycle says what that is. Opening autumn, Build follows the hold.
+#[test]
+fn what_follows_the_opening_hold_is_the_chain() {
+    let autumn = autumn_2026().expect("autumn 2026");
+    let start = date(2026, 9, 7);
+    let hold = autumn
+        .next(Chain::BuildThenPeak, None, start)
+        .expect("a hold opens the term");
+    assert_eq!(
+        autumn.following(Chain::BuildThenPeak, hold, start),
+        Some(Cycling::Build)
+    );
+}
+
+/// **Base in force, and the hold's test week is Build's**: with six weeks of
+/// spring left after Base 1 there is no room for Base 2, so a week's hold
+/// leads into Build, which is what the test anchors.
+#[test]
+fn a_hold_after_base_one_tests_for_build() {
+    let spring =
+        Macrocycle::on(date(2027, 2, 1), &calendar().expect("the calendar")).expect("spring 2027");
+    let start = date(2027, 2, 8);
+    let held = spring
+        .next(Chain::BaseThenBuild, Some(Cycling::Base1), start)
+        .expect("something is committed");
+    assert_eq!(held, Concurrent::hold(1));
+    assert_eq!(
+        spring.following(Chain::BaseThenBuild, held, start),
+        Some(Cycling::Build)
+    );
+}
+
+/// **After the last week of term comes the transition's recovery**, which
+/// tests nothing, so a test week there is the programme in force's.
+#[test]
+fn the_last_week_of_term_is_followed_by_recovery() {
+    let autumn = autumn_2026().expect("autumn 2026");
+    let start = date(2026, 12, 14);
+    let last = autumn
+        .next(Chain::BuildThenPeak, Some(Cycling::Build), start)
+        .expect("a test week");
+    assert_eq!(
+        autumn.following(Chain::BuildThenPeak, last, start),
+        Some(Cycling::Recovery)
+    );
+}

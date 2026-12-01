@@ -5,7 +5,7 @@
 //! absent credential costs is the delivery and nothing else (§ 36).
 
 use application::{
-    PublishedCycling, PublishedProgrammes as _, PublishedRead, RideDelivery, SourceError,
+    PublishedCycling, PublishedProgrammes as _, RideDelivery, SourceError,
     cycling::{PrescribedRide, RideDeliveryError, RidingError},
     holding::NoHoldingRide,
 };
@@ -131,7 +131,7 @@ pub async fn published(
     store: &Store,
     peloton: Option<&Peloton>,
     which: PublishedCycling,
-) -> Result<PublishedRead, SourceError> {
+) -> Result<domain::cycling::CyclingProgramme, SourceError> {
     let stored = store.peloton_classes();
     let catalogue = ClassCatalogue::over(&stored, peloton.map(|peloton| &peloton.classes));
     store

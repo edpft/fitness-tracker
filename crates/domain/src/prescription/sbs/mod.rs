@@ -11,6 +11,7 @@
 
 pub mod chart;
 pub mod mesocycle;
+pub mod programme;
 pub mod progression;
 
 pub use chart::{
@@ -18,4 +19,5 @@ pub use chart::{
     maximum_after, training_max_share, working_load,
 };
 pub use mesocycle::{GATING, Sbs};
+pub use programme::SbsProgramme;
 pub use progression::{SbsProgression, SbsRest};

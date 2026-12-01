@@ -23,11 +23,11 @@ use domain::{
     planner,
     planner::Discipline,
     prescription::{
-        GymMesocycle, Progression,
+        GymMesocycle, Progression, SbsChart, SbsProgramme,
         authored::{Authored, Shape},
         schedule::Skip,
     },
-    provider::{ExternalProgramme, ProvidedFrom},
+    provider::{ExternalProgramme, MesocycleProvider as _, ProvidedFrom},
     schedule::{DayPart, Diary, Holidays},
 };
 use jiff::civil::{Date, Weekday};
@@ -94,6 +94,9 @@ pub struct Due {
     diary: Diary,
     pub concurrent: Concurrent,
     pub span: Span,
+    /// What the macrocycle expects to run after it, whose programme gives a
+    /// hold its test week (#794). `None` where nothing follows in term.
+    after: Option<Cycling>,
     /// Every plan in force, which the cycle of classes is replayed from.
     plans: Vec<Plan>,
 }
@@ -203,15 +206,16 @@ where
             .and_then(|side| side.mesocycles().last())
             .filter(|last| last.start() >= macrocycle.start())
             .and_then(|last| self.cycling_of(last));
-        macrocycle
-            .next(chain, previous, start)
-            .map(|concurrent| Due {
-                plan,
-                diary: diary.clone(),
-                concurrent,
-                span: Span::new(start, concurrent.weeks()),
-                plans: plans.to_vec(),
-            })
+        let concurrent = macrocycle.next(chain, previous, start)?;
+        let after = macrocycle.following(chain, concurrent, start);
+        Some(Due {
+            plan,
+            diary: diary.clone(),
+            concurrent,
+            span: Span::new(start, concurrent.weeks()),
+            plans: plans.to_vec(),
+            after,
+        })
     }
 
     /// Build what is due and add it to the plan.
@@ -229,6 +233,7 @@ where
                 &due.diary,
                 due.concurrent,
                 due.span.start(),
+                due.after,
             )
             .await?;
         Ok(self
@@ -306,7 +311,10 @@ where
             .filter(|last| last.start() >= macrocycle.start())
             .and_then(|last| self.cycling_of(last));
         while let Some(concurrent) = macrocycle.next(chain, previous, start) {
-            let (gym, cycling) = self.build(&plan, plans, diary, concurrent, start).await?;
+            let after = macrocycle.following(chain, concurrent, start);
+            let (gym, cycling) = self
+                .build(&plan, plans, diary, concurrent, start, after)
+                .await?;
             plan = extended(&plan, chain, gym, cycling)?;
             previous = Some(concurrent.cycling());
             start = weeks_after(start, concurrent.weeks())?;
@@ -323,10 +331,11 @@ where
         diary: &Diary,
         concurrent: Concurrent,
         start: Date,
+        after: Option<Cycling>,
     ) -> Result<(Vec<GymMesocycle>, Vec<CyclingMesocycle>), CommitError> {
         let mut cycling = Vec::new();
         for built in self
-            .cycling_side(plan, diary, concurrent.cycling(), start)
+            .cycling_side(plan, diary, concurrent.cycling(), start, after)
             .await?
         {
             cycling.push(
@@ -506,31 +515,104 @@ where
                              to recover with"
                 .to_owned(),
         };
-        let which = plan
-            .cycling()
-            .and_then(|side| side.mesocycles().last())
-            .and_then(CyclingMesocycle::provided_from)
-            .and_then(|from| published.which(from.programme()))
-            .ok_or_else(nothing)?;
+        let which = self.programme_in_force(plan).ok_or_else(nothing)?;
         let read = published.read(which).await?;
+        let week = read.recovery_week(SESSIONS).ok_or_else(|| {
+            CommitError::Source(SourceError::Malformed {
+                detail: format!("{} provides no recovery week", read.from.name()),
+            })
+        })?;
         let weeks = usize::try_from(weeks).map_err(|error| unbuildable(&error))?;
-        Ok(vec![published::recovery(
+        Ok(vec![published::provided_week(
+            CyclingProvenance::Recovery(read.from),
             start,
-            &read,
+            &week,
             weeks,
-            SESSIONS,
             riding_days,
         )?])
     }
 
-    /// The cycling half: a published mesocycle, a hold's holding weeks and its
-    /// test week, or the recovery week of the programme the term ended on.
+    /// The programme the plan's last cycling mesocycle was given by, whatever
+    /// kind of week it gave.
+    fn programme_in_force(&self, plan: &Plan) -> Option<PublishedCycling> {
+        let last = plan.cycling()?.mesocycles().last()?;
+        let programme = match last.provenance() {
+            CyclingProvenance::Provided(programme)
+            | CyclingProvenance::Recovery(programme)
+            | CyclingProvenance::Test(programme) => programme,
+            CyclingProvenance::Assembled => return None,
+        };
+        self.ports.published.which(programme)
+    }
+
+    /// Whose test week a hold ends in (#794): the programme that runs after
+    /// it, and where nothing does in term, the one in force.
+    fn testing(&self, plan: &Plan, after: Option<Cycling>) -> Option<PublishedCycling> {
+        after
+            .and_then(programme_of)
+            .or_else(|| self.programme_in_force(plan))
+            .or_else(|| {
+                plan.chain()
+                    .and_then(|chain| chain.mesocycles().first().copied())
+                    .and_then(programme_of)
+            })
+    }
+
+    /// The cycling half of a hold: its holding weeks, then the test week of the
+    /// programme that runs after it (#794).
+    async fn hold_side(
+        &self,
+        plan: &Plan,
+        holding: u32,
+        start: Date,
+        riding_days: &[Weekday],
+        after: Option<Cycling>,
+    ) -> Result<Vec<CyclingMesocycle>, CommitError> {
+        let mut built = Vec::new();
+        if let Some(weeks) = NonZeroU32::new(holding) {
+            built.push(
+                crate::holding::weeks(
+                    &self.ports.holding,
+                    &self.ports.ridden,
+                    start,
+                    weeks,
+                    HARDER,
+                    EASIER,
+                )
+                .await?,
+            );
+        }
+        let which = self
+            .testing(plan, after)
+            .ok_or_else(|| CommitError::NothingToCarryOn {
+                detail: "nothing says which programme gives this hold its test week".to_owned(),
+            })?;
+        let testing = self.ports.published.read(which).await?;
+        let week = testing.test_week(SESSIONS).ok_or_else(|| {
+            CommitError::Source(SourceError::Malformed {
+                detail: format!("{} provides no test week", testing.from.name()),
+            })
+        })?;
+        built.push(published::provided_week(
+            CyclingProvenance::Test(testing.from),
+            weeks_after(start, holding)?,
+            &week,
+            1,
+            riding_days,
+        )?);
+        Ok(built)
+    }
+
+    /// The cycling half: a published mesocycle, a hold's holding weeks and the
+    /// test week of the programme after it, or the recovery week of the
+    /// programme the term ended on.
     async fn cycling_side(
         &self,
         plan: &Plan,
         diary: &Diary,
         cycling: Cycling,
         start: Date,
+        after: Option<Cycling>,
     ) -> Result<Vec<CyclingMesocycle>, CommitError> {
         let riding_days = cycling_weekdays(diary, start)?;
         let published = &self.ports.published;
@@ -542,34 +624,9 @@ where
                     .await;
             }
             Cycling::Hold { holding } => {
-                let mut built = Vec::new();
-                if let Some(weeks) = NonZeroU32::new(holding) {
-                    built.push(
-                        crate::holding::weeks(
-                            &self.ports.holding,
-                            &self.ports.ridden,
-                            start,
-                            weeks,
-                            HARDER,
-                            EASIER,
-                        )
-                        .await?,
-                    );
-                }
-                let testing = published.read(PublishedCycling::Test).await?;
-                let sessions = published::test_microcycle(&testing, SESSIONS).ok_or_else(|| {
-                    CommitError::Source(SourceError::Malformed {
-                        detail: "the Power Zone test holds no microcycle".to_owned(),
-                    })
-                })?;
-                built.push(published::build(
-                    weeks_after(start, holding)?,
-                    &testing,
-                    &[1],
-                    &sessions,
-                    &riding_days,
-                )?);
-                return Ok(built);
+                return self
+                    .hold_side(plan, holding, start, &riding_days, after)
+                    .await;
             }
             Cycling::Selection { of, weeks } => {
                 let which = match of {
@@ -578,7 +635,7 @@ where
                 };
                 let read = published.read(which).await?;
                 let wanted = usize::try_from(weeks).map_err(|error| unbuildable(&error))?;
-                let answer = published::selection_of(&read, wanted, SESSIONS).ok_or_else(|| {
+                let answer = read.selection(wanted, SESSIONS).ok_or_else(|| {
                     CommitError::Source(SourceError::Malformed {
                         detail: format!(
                             "{} offers no {weeks} weeks with one trough",
@@ -594,8 +651,7 @@ where
                     &riding_days,
                 )?;
                 if of == Whole::Base {
-                    let testing = published.read(PublishedCycling::Test).await?;
-                    return Ok(vec![published::ending_in_a_test(&built, &testing)?]);
+                    return Ok(vec![published::ending_in_a_test(&built, &read)?]);
                 }
                 return Ok(vec![built]);
             }
@@ -607,7 +663,7 @@ where
         };
 
         let read = published.read(which).await?;
-        let offered = published::mesocycles_of(&read, MICROCYCLES, SESSIONS);
+        let offered = read.mesocycles(MICROCYCLES, SESSIONS);
         let answer = offered
             .get(half)
             .and_then(|one| one.answer.as_ref())
@@ -628,10 +684,28 @@ where
         )?;
 
         if cycling == Cycling::Base2 {
-            let testing = published.read(PublishedCycling::Test).await?;
-            return Ok(vec![published::ending_in_a_test(&built, &testing)?]);
+            return Ok(vec![published::ending_in_a_test(&built, &read)?]);
         }
         Ok(vec![built])
+    }
+}
+
+/// The published programme a cycling mesocycle is taken from, where it is
+/// one: a hold and a recovery mesocycle are given by whoever is in force.
+const fn programme_of(cycling: Cycling) -> Option<PublishedCycling> {
+    match cycling {
+        Cycling::Base1
+        | Cycling::Base2
+        | Cycling::Selection {
+            of: Whole::Base, ..
+        } => Some(PublishedCycling::Base),
+        Cycling::Build => Some(PublishedCycling::Build),
+        Cycling::Peak1
+        | Cycling::Peak2
+        | Cycling::Selection {
+            of: Whole::Peak, ..
+        } => Some(PublishedCycling::Peak),
+        Cycling::Hold { .. } | Cycling::Recovery => None,
     }
 }
 
@@ -649,15 +723,17 @@ fn in_force(plans: &[Plan], macrocycle: &Macrocycle) -> Option<Plan> {
 
 /// Which cycling mesocycle a committed one is, from where it was taken.
 ///
-/// A mesocycle assembled here is a hold's holding weeks; the published test
+/// A mesocycle assembled here is a hold's holding weeks; a programme's test
 /// week is a hold with nothing held. `which` names the published programme a
 /// provenance points at.
 pub fn cycling_kind(
     mesocycle: &CyclingMesocycle,
     which: impl Fn(&ExternalProgramme) -> Option<PublishedCycling>,
 ) -> Option<Cycling> {
-    if matches!(mesocycle.provenance(), CyclingProvenance::Recovery(_)) {
-        return Some(Cycling::Recovery);
+    match mesocycle.provenance() {
+        CyclingProvenance::Recovery(_) => return Some(Cycling::Recovery),
+        CyclingProvenance::Test(_) => return Some(Cycling::Hold { holding: 0 }),
+        CyclingProvenance::Provided(_) | CyclingProvenance::Assembled => {}
     }
     let Some(provided) = mesocycle.provided_from() else {
         let holding = u32::try_from(mesocycle.duration_weeks()).ok()?;
@@ -678,7 +754,6 @@ pub fn cycling_kind(
             of: Whole::Peak,
             weeks,
         }),
-        PublishedCycling::Test => Some(Cycling::Hold { holding: 0 }),
         PublishedCycling::Build => Some(Cycling::Build),
         PublishedCycling::Base if second_half => Some(Cycling::Base2),
         PublishedCycling::Base => Some(Cycling::Base1),
@@ -700,30 +775,43 @@ fn gym_shapes(
     positions: Option<&[u32]>,
 ) -> Result<Vec<(Date, Shape)>, CommitError> {
     let sbs = Gym::Sbs.weeks();
-    let provided = |microcycles: Vec<u32>| {
-        ProvidedFrom::new(programme.clone(), microcycles).map_err(|error| unbuildable(&error))
-    };
+    let provider = SbsProgramme::new(
+        programme.clone(),
+        SbsChart::published().map_err(|error| unbuildable(&error))?,
+    );
+    let gives =
+        |what: &str| unbuildable(&format!("{} gives no {what}", provider.programme().name()));
     Ok(match gym {
-        Gym::Sbs => vec![(
-            start,
-            Shape::Provided {
-                from: provided(positions.map_or_else(
-                    || (1..=sbs).collect(),
-                    |positions| {
-                        positions
-                            .iter()
-                            .map(|position| {
-                                position.saturating_sub(1).checked_rem(sbs).unwrap_or(0) + 1
-                            })
-                            .collect()
-                    },
-                ))?,
-            },
-        )],
+        Gym::Sbs => {
+            let from = match positions {
+                None => {
+                    let weeks = usize::try_from(sbs).map_err(|error| unbuildable(&error))?;
+                    provider
+                        .mesocycles(weeks, SESSIONS)
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| gives("mesocycle of four weeks"))?
+                }
+                Some(positions) => ProvidedFrom::new(
+                    programme,
+                    positions
+                        .iter()
+                        .map(|position| {
+                            position.saturating_sub(1).checked_rem(sbs).unwrap_or(0) + 1
+                        })
+                        .collect(),
+                )
+                .map_err(|error| unbuildable(&error))?,
+            };
+            vec![(start, Shape::Provided { from })]
+        }
         Gym::Hold { holding } => {
+            provider
+                .test_week(SESSIONS)
+                .ok_or_else(|| gives("test week"))?;
             let test = Shape::Test {
                 reps: domain::measure::RepCount::new(1).map_err(|error| unbuildable(&error))?,
-                provided: Some(provided(vec![sbs])?),
+                programme: Some(programme),
                 asserted: None,
             };
             match holding {
@@ -740,13 +828,18 @@ fn gym_shapes(
                 ],
             }
         }
-        Gym::Recovery => vec![(
-            start,
-            Shape::Recovery {
-                programme,
-                weeks: gym.weeks(),
-            },
-        )],
+        Gym::Recovery => {
+            provider
+                .recovery_week(SESSIONS)
+                .ok_or_else(|| gives("recovery week"))?;
+            vec![(
+                start,
+                Shape::Recovery {
+                    programme,
+                    weeks: gym.weeks(),
+                },
+            )]
+        }
     })
 }
 
@@ -754,7 +847,7 @@ fn gym_shapes(
 fn published_from(mesocycle: &GymMesocycle) -> Option<ExternalProgramme> {
     match mesocycle {
         GymMesocycle::Recovery(recovery) => Some(recovery.programme().clone()),
-        GymMesocycle::Test(test) => test.provided().map(|from| from.programme().clone()),
+        GymMesocycle::Test(test) => test.programme().cloned(),
         GymMesocycle::Progression(Progression::Provided { from, .. }) => {
             Some(from.programme().clone())
         }

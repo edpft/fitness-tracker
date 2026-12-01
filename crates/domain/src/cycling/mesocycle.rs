@@ -450,6 +450,10 @@ pub enum CyclingProvenance {
     /// chose is its business; calling the result week 4 of Peak would make it
     /// indistinguishable from Peak's own week 4.
     Recovery(ExternalProgramme),
+    /// The test week a published programme provides (#794), recorded the same
+    /// way: by its kind and its provider. Build's is its fifth week, and it is
+    /// still Build's test week rather than Build's fifth.
+    Test(ExternalProgramme),
 }
 
 impl CyclingProvenance {
@@ -458,7 +462,7 @@ impl CyclingProvenance {
     pub const fn programme(&self) -> Option<&ExternalProgramme> {
         match self {
             Self::Provided(programme) => Some(programme),
-            Self::Assembled | Self::Recovery(_) => None,
+            Self::Assembled | Self::Recovery(_) | Self::Test(_) => None,
         }
     }
 }
@@ -469,6 +473,7 @@ impl std::fmt::Display for CyclingProvenance {
             Self::Provided(programme) => write!(f, "{programme}"),
             Self::Assembled => f.write_str("a holding microcycle"),
             Self::Recovery(programme) => write!(f, "recovery week of {programme}"),
+            Self::Test(programme) => write!(f, "test week of {programme}"),
         }
     }
 }
@@ -542,7 +547,9 @@ impl CyclingMesocycle {
                 })?;
                 ProvidedFrom::new(programme.clone(), published)?;
             }
-            CyclingProvenance::Assembled | CyclingProvenance::Recovery(_) => {
+            CyclingProvenance::Assembled
+            | CyclingProvenance::Recovery(_)
+            | CyclingProvenance::Test(_) => {
                 if ordinals.iter().any(Option::is_some) {
                     return Err(InvalidCyclingMesocycle::ProvenanceDiffers {
                         says: "assembled here",

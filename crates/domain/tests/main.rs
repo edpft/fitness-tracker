@@ -28,6 +28,7 @@ mod load_steps;
 mod macrocycle;
 mod manual_weigh_in;
 mod mesocycle;
+mod mesocycle_provider;
 mod microcycle_state;
 mod nutrition_phase;
 mod one_rep_max;

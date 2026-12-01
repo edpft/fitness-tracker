@@ -98,6 +98,7 @@ pub(super) async fn in_force(
                 match week {
                     None => CyclingProvenance::Provided(programme),
                     Some("recovery") => CyclingProvenance::Recovery(programme),
+                    Some("test") => CyclingProvenance::Test(programme),
                     Some(other) => {
                         return Err(corrupt(&format!(
                             "{other:?} is not a week a programme provides"
@@ -353,6 +354,7 @@ pub(super) async fn write(
     let (published, week) = match mesocycle.provenance() {
         CyclingProvenance::Provided(programme) => (Some(programme), None),
         CyclingProvenance::Recovery(programme) => (Some(programme), Some("recovery")),
+        CyclingProvenance::Test(programme) => (Some(programme), Some("test")),
         CyclingProvenance::Assembled => (None, None),
     };
     let provider = published.map(|published| published.provider().to_string());

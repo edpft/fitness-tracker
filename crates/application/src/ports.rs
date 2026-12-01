@@ -25,7 +25,7 @@ use domain::body::{CanonicalWeighIn, WeighInAccount, WeighInCount};
 use domain::canonical::{Occurred, Reach, SessionCount};
 use domain::cycling::{
     CanonicalBikePlusRide, CanonicalCyclingSession, CyclingMesocycle, CyclingMesocycleId,
-    CyclingSession, DeliveredRide, Ftp, PublishedProgramme, RideVenue, Watts,
+    CyclingProgramme, CyclingSession, DeliveredRide, Ftp, RideVenue, Watts,
 };
 use domain::drinking::{Day, OwnDrink};
 use domain::gym::edit::{Edit, Edits};
@@ -2653,38 +2653,13 @@ pub trait RideDestination {
 ///
 /// **The macrocycle's names for them**, so nothing above the port spells the
 /// publisher's: Base, Build and Peak are what `domain::macrocycle::Cycling`
-/// chooses between, and the test is the standalone FTP test week.
+/// chooses between. Each gives its own test and recovery weeks (#794), so
+/// there is no test programme among them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PublishedCycling {
     Base,
     Build,
     Peak,
-    Test,
-}
-
-/// One published cycling programme, read in full.
-#[derive(Debug, Clone)]
-pub struct PublishedRead {
-    /// Who published it, and under what name.
-    pub from: ExternalProgramme,
-    /// What it trains, as the grid of zone profiles a provider is asked for.
-    pub programme: PublishedProgramme,
-    /// Each `(microcycle, session)` it places, as a ride that can be authored.
-    pub cells: BTreeMap<(u32, u32), PublishedCell>,
-}
-
-/// One session of a published programme.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublishedCell {
-    /// The session it prescribes and where it is ridden, or why the classes
-    /// placed there do not make one.
-    ///
-    /// **Per cell, not per programme.** A programme is read whole and authored in
-    /// part, so a cell nobody takes must not stop the rest being authored.
-    pub ride: Result<(CyclingSession, NonEmpty<RideVenue>), SourceError>,
-    /// Whether a class placed here measures FTP. The class says so, not the
-    /// programme.
-    pub measures_ftp: bool,
 }
 
 /// Where published cycling programmes are read from.
@@ -2703,7 +2678,7 @@ pub trait PublishedProgrammes {
     fn read(
         &self,
         which: PublishedCycling,
-    ) -> impl Future<Output = Result<PublishedRead, SourceError>> + Send;
+    ) -> impl Future<Output = Result<CyclingProgramme, SourceError>> + Send;
 
     /// Which programme a provenance names, if it is one of these.
     fn which(&self, programme: &ExternalProgramme) -> Option<PublishedCycling>;

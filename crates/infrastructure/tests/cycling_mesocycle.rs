@@ -659,3 +659,40 @@ fn a_recovery_week_round_trips_as_its_kind() {
     assert_eq!(read_back.provenance(), &CyclingProvenance::Recovery(peak));
     assert_eq!(read_back.provided_from(), None, "no microcycles of Peak");
 }
+
+/// **A test week round trips as the programme's test week** (#794), named by
+/// its kind and its provider, so Build's test week cannot read back as Build's
+/// own fifth week.
+#[test]
+fn a_test_week_round_trips_as_its_kind() {
+    let (opened, _directory) = opened!();
+    let Ok(rides) = holding(date(2026, 9, 14)) else {
+        panic!("the fixture rides are valid")
+    };
+    let (Ok(provider), Ok(name)) = (
+        Provider::try_from("Peloton".to_owned()),
+        ProgrammeName::try_from("Build Your Power Zones".to_owned()),
+    ) else {
+        panic!("the fixture programme is valid")
+    };
+    let build = ExternalProgramme::new(provider, name);
+    let Ok(authored) = CyclingMesocycle::new(
+        CyclingProvenance::Test(build.clone()),
+        rides.start(),
+        rides.microcycles().clone(),
+    ) else {
+        panic!("a test week of rides naming no published week is valid")
+    };
+    let Ok(plan) = plan("autumn", vec![authored.clone()]) else {
+        panic!("the fixture plan is valid")
+    };
+
+    run!(author(&opened, &plan));
+
+    let Some((_, _, read_back)) = run!(opened.cycling.on(date(2026, 9, 16))) else {
+        panic!("the test week covers the Wednesday")
+    };
+    assert_eq!(read_back, authored, "exactly as authored");
+    assert_eq!(read_back.provenance(), &CyclingProvenance::Test(build));
+    assert_eq!(read_back.provided_from(), None, "no microcycles of Build");
+}

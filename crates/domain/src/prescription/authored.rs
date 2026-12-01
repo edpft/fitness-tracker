@@ -105,10 +105,9 @@ pub enum Shape {
     /// One week, measuring.
     Test {
         reps: RepCount,
-        /// Which microcycle of which published programme this week is, where a
-        /// publisher wrote it. `None` is a week that exists only to measure a
-        /// lift before something else begins.
-        provided: Option<ProvidedFrom>,
+        /// The programme whose test week this is (#794). `None` is a week that
+        /// exists only to measure a lift before something else begins.
+        programme: Option<ExternalProgramme>,
         /// The anchor this week states, where it is the test at the front of a
         /// sequence and there is nothing behind it to read one from. `None`
         /// defers to whatever preceded it.
@@ -238,7 +237,7 @@ pub fn mesocycle(
     match shape {
         Shape::Test {
             reps,
-            provided,
+            programme,
             asserted,
         } => {
             if !week.offers(Test::ROLE) {
@@ -251,7 +250,7 @@ pub fn mesocycle(
                 Tested::new(pattern, primary_exercise, reps),
                 fills,
                 calendar,
-                provided,
+                programme,
                 asserted,
             )?))
         }

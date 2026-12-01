@@ -315,6 +315,15 @@ impl SbsChart {
             .map(|(_, _, day)| day)
     }
 
+    /// The week the chart tests in: the one holding its test day, which
+    /// [`Self::new`] puts in week 4.
+    #[must_use]
+    pub fn test_week(&self) -> Option<SbsWeek> {
+        self.weeks.iter().copied().find(|week| {
+            matches!(week.first, SbsDay::Test { .. }) || matches!(week.second, SbsDay::Test { .. })
+        })
+    }
+
     /// Every day, in order: week, session, and what it prescribes.
     pub fn days(&self) -> impl Iterator<Item = (u32, SbsSession, SbsDay)> + '_ {
         (1_u32..).zip(self.weeks.iter()).flat_map(|(week, days)| {

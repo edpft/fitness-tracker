@@ -247,10 +247,11 @@ pub(super) async fn in_force(
             PrimaryPattern::try_from(row.primary_pattern).map_err(|error| corrupt(&error))?;
         let exercise = exercise_of(&row.primary_exercise)?;
         let programme = programme_of(row.provider, row.provided_programme)?;
-        // A recovery mesocycle names whose recovery session it runs and takes
-        // no microcycles of it: the session is the chart's to say (#336).
+        // A recovery or test week names the programme that gives it and takes
+        // no microcycles of it: which week is the programme's to say (#336,
+        // #794).
         let provided = match (row.template.as_str(), programme.clone()) {
-            ("recovery", _) | (_, None) => None,
+            ("recovery" | "test", _) | (_, None) => None,
             (_, Some(programme)) => Some(read_provided(&mut *conn, row.id, programme).await?),
         };
 
@@ -270,7 +271,7 @@ pub(super) async fn in_force(
             row.asserted_from,
         )?;
         let mesocycle = match row.template.as_str() {
-            "test" => rehydrate_test(common, row.test_reps, asserted)?,
+            "test" => rehydrate_test(common, programme, row.test_reps, asserted)?,
             "recovery" => rehydrate_recovery(common, programme)?,
             template @ ("linear" | "block" | "sbs") => rehydrate_periodisation(
                 common,
@@ -524,6 +525,7 @@ struct Common {
 /// A test, from the two columns only a test carries.
 fn rehydrate_test(
     common: Common,
+    programme: Option<ExternalProgramme>,
     test_reps: Option<i64>,
     asserted: Option<Anchor>,
 ) -> Result<GymMesocycle, StoreError> {
@@ -540,7 +542,7 @@ fn rehydrate_test(
             Tested::new(common.pattern, common.exercise, reps),
             common.fills,
             common.calendar,
-            common.provided,
+            programme,
             asserted,
         )
         .map_err(|error| corrupt(&error))?,
@@ -758,9 +760,8 @@ pub(super) async fn write(
     let provided_from = provided_of(mesocycle);
     let programme = match mesocycle {
         GymMesocycle::Recovery(recovery) => Some(recovery.programme()),
-        GymMesocycle::Test(_) | GymMesocycle::Progression(_) => {
-            provided_from.map(ProvidedFrom::programme)
-        }
+        GymMesocycle::Test(test) => test.programme(),
+        GymMesocycle::Progression(_) => provided_from.map(ProvidedFrom::programme),
     };
     let provider = programme.map(|programme| programme.provider().to_string());
     let provided_programme = programme.map(|programme| programme.name().to_string());
@@ -893,13 +894,13 @@ async fn write_fills(
 /// What provided a mesocycle, where anything did.
 ///
 /// A provided progression must say; a derived one — linear, or block
-/// periodisation — was provided by nobody and may not claim to be; a test may be
-/// either.
+/// periodisation — was provided by nobody and may not claim to be. A test or
+/// recovery week names its programme and none of its microcycles (#794).
 const fn provided_of(mesocycle: &GymMesocycle) -> Option<&ProvidedFrom> {
     match mesocycle {
         GymMesocycle::Progression(Progression::Provided { from, .. }) => Some(from),
-        GymMesocycle::Test(test) => test.provided(),
         GymMesocycle::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_))
+        | GymMesocycle::Test(_)
         | GymMesocycle::Recovery(_) => None,
     }
 }

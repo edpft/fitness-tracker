@@ -25,6 +25,7 @@ pub mod canonical;
 pub mod delivered;
 pub mod mesocycle;
 pub mod performed;
+pub mod programme;
 pub mod ride;
 pub mod session;
 pub mod shape;
@@ -42,6 +43,7 @@ pub use mesocycle::{
     SessionPosition,
 };
 pub use performed::PerformedSession;
+pub use programme::{CyclingProgramme, Offered, ProvidedWeek, PublishedCell, UnreadableSession};
 pub use ride::{BikePlusRide, Cadence, ComposedFrom, Resistance, RideRecord, RideSample, Speed};
 pub use session::{CyclingSession, Interval, Ride, clock};
 pub use shape::{

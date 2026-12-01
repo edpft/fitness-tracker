@@ -753,6 +753,11 @@ fn ask_common(diary: &Diary, template: &str) -> Result<Common, Failure> {
 /// settled on 2026-09-06 and take Return for each.
 fn ask_provided(microcycles: Vec<u32>) -> Result<ProvidedFrom, Failure> {
     println!("\nwho published this, and which of its microcycles this is");
+    ProvidedFrom::new(ask_programme()?, microcycles).map_err(|error| Failure::usage(&error))
+}
+
+/// Which published programme, and who published it.
+fn ask_programme() -> Result<ExternalProgramme, Failure> {
     let provider = ask_until("  provider? [Stronger By Science] ", |typed| {
         let typed = if typed.is_empty() {
             "Stronger By Science"
@@ -769,8 +774,7 @@ fn ask_provided(microcycles: Vec<u32>) -> Result<ProvidedFrom, Failure> {
         };
         ProgrammeName::try_from(typed.to_owned()).map_err(|error| error.to_string())
     })?;
-    ProvidedFrom::new(ExternalProgramme::new(provider, programme), microcycles)
-        .map_err(|error| Failure::usage(&error))
+    Ok(ExternalProgramme::new(provider, programme))
 }
 
 /// **Asked after the duration, not before it.** The dates are what a programme
@@ -890,23 +894,14 @@ async fn ask_test(
         parse_count("reps", typed)
     })?;
 
-    // **A test may be published or may be nobody's.** *Squat 2x Int Entry Test*
-    // is a week its publisher wrote; a week that exists only to measure a lift
-    // before something else begins was written by nobody, and may not claim
-    // otherwise.
-    let published = ask_until("\n  was this week published by somebody? [y/N] ", yes_or_no)?;
-    let provided = if published {
-        let microcycle = ask_until("  which of its microcycles? [1] ", |typed| {
-            if typed.is_empty() {
-                return Ok(1);
-            }
-            typed
-                .parse::<u32>()
-                .ok()
-                .filter(|number| *number > 0)
-                .ok_or_else(|| format!("{typed:?} is not a microcycle number"))
-        })?;
-        Some(ask_provided(vec![microcycle])?)
+    // **A test may be a programme's or nobody's.** *Squat 2x Int* gives a test
+    // week, and which of its weeks that is is the programme's to say (#794); a
+    // week that exists only to measure a lift before something else begins was
+    // given by nobody, and may not claim otherwise.
+    let given = ask_until("\n  is this a programme's test week? [y/N] ", yes_or_no)?;
+    let programme = if given {
+        println!("\nwhose test week this is");
+        Some(ask_programme()?)
     } else {
         None
     };
@@ -920,7 +915,7 @@ async fn ask_test(
             week: common.week,
             shape: Shape::Test {
                 reps: count(reps)?,
-                provided,
+                programme,
                 asserted,
             },
         },
@@ -1157,21 +1152,18 @@ pub struct GymOutline<'a> {
     pub published: &'a ExternalProgramme,
     /// Progressions after the entry test.
     pub progressions: usize,
-    /// Which of the published programme's microcycles the entry test is. The
-    /// programme's to say (issue #59), not the operator's to remember.
-    pub test_microcycle: u32,
 }
 
 /// The week the plan opens on, measuring the lift the rest of it is about.
 ///
-/// **The published programme's own**, not a generic week measuring a lift:
-/// *Squat 2x Int* µ4 is a taper and a one-repetition maximum, which is what the
-/// block opens on (issue #59).
+/// **The programme's own test week**, not a generic week measuring a lift:
+/// *Squat 2x Int*'s is its taper and one-repetition maximum, which is what the
+/// block opens on (issue #59), and recorded as its test week (#794).
 ///
 /// Nothing precedes it in the plan, so there is nothing for its target to
 /// inherit from: it is declared, from the record where the record speaks.
 ///
-/// **Which microcycle it is, is the programme's to say and not a question.** It
+/// **Which week it is, is the programme's to say and not a question.** It
 /// asked until 2026-09-07, and there was only ever one answer: a test week is
 /// the only thing an entry test can be derived from, so offering the choice
 /// invited a wrong one. The operator: *"it doesn't make sense to ask which
@@ -1180,7 +1172,6 @@ pub struct GymOutline<'a> {
 fn ask_entry_test(
     lift: RepsExercise,
     published: &ExternalProgramme,
-    microcycle: u32,
     best: Option<&Best>,
     start: Date,
 ) -> Result<Shape, Failure> {
@@ -1228,10 +1219,7 @@ fn ask_entry_test(
 
     Ok(Shape::Test {
         reps: count(reps)?,
-        provided: Some(
-            ProvidedFrom::new(published.clone(), vec![microcycle])
-                .map_err(|error| Failure::usage(&error))?,
-        ),
+        programme: Some(published.clone()),
         asserted: Some(asserted),
     })
 }
@@ -1266,7 +1254,6 @@ pub async fn gym_side(
         lift,
         published,
         progressions,
-        test_microcycle,
     } = *outline;
     let history = store.exercise_history();
     let diary = store
@@ -1285,7 +1272,7 @@ pub async fn gym_side(
     let scale = parameters.scales.for_exercise(Exercise::Reps(lift));
     let best = best_of(&history, lift, scale).await?;
 
-    let entry = ask_entry_test(lift, published, test_microcycle, best.as_ref(), start)?;
+    let entry = ask_entry_test(lift, published, best.as_ref(), start)?;
 
     let mut shapes: Vec<(Date, Shape)> = vec![(start, entry)];
     for cycle in 0..progressions {

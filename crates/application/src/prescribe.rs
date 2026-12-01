@@ -2090,18 +2090,17 @@ fn test_load(
     })
 }
 
-/// The chart day the other session of a provided test week runs.
+/// The chart day the other session of a programme's test week runs.
 ///
-/// **The first microcycle it took, and a test week takes exactly one.** The
-/// selection is `NonEmpty` because a provided *cycle* is four weeks; a test is
-/// one, so the first number is the only number.
+/// **The chart's test week, which the chart says is which** (#794): a test week
+/// is recorded as the programme's, not as a microcycle of it.
 ///
-/// [`SbsSession::First`] rather than the role, because which session of the week
-/// this is has already been decided: the attempt is
-/// [`Test::ROLE`] and this is the other one.
+/// The first day rather than the role, because which session of the week this
+/// is has already been decided: the attempt is [`Test::ROLE`] and this is the
+/// other one.
 fn provided_other_session(test: &Test, chart: &SbsChart) -> Option<SbsDay> {
-    let microcycle = test.provided()?.microcycles().next()?;
-    chart.day(microcycle, SbsSession::First).ok()
+    test.programme()?;
+    Some(chart.test_week()?.first)
 }
 
 /// Several slots issued as one item, as the template groups them.
@@ -2529,7 +2528,7 @@ const fn ramp_of<'a>(mesocycle: &GymMesocycle, with: &'a PlannedWith) -> &'a Non
         GymMesocycle::Progression(Progression::Provided { .. }) | GymMesocycle::Recovery(_) => {
             &with.sbs.warmup
         }
-        GymMesocycle::Test(test) if test.provided().is_some() => &with.sbs.warmup,
+        GymMesocycle::Test(test) if test.programme().is_some() => &with.sbs.warmup,
         GymMesocycle::Progression(_) | GymMesocycle::Test(_) => &with.linear.warmup,
     }
 }
@@ -2554,7 +2553,7 @@ const fn primary_rest(mesocycle: &GymMesocycle, with: &PlannedWith) -> PrimaryRe
         GymMesocycle::Progression(Progression::Provided { .. }) | GymMesocycle::Recovery(_) => {
             sbs_rest(with)
         }
-        GymMesocycle::Test(test) if test.provided().is_some() => sbs_rest(with),
+        GymMesocycle::Test(test) if test.programme().is_some() => sbs_rest(with),
         GymMesocycle::Progression(_) | GymMesocycle::Test(_) => {
             let rest = with.linear.rest;
             // A block's sets across are linear's working sets, as its ramp is

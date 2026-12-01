@@ -571,6 +571,19 @@ impl Macrocycle {
             .unwrap_or_else(|| weeks.saturating_sub(1));
         Some(Concurrent::hold(holding))
     }
+
+    /// The cycling mesocycle expected after `concurrent`, which starts on
+    /// `start`: projected, never committed, and `None` where nothing follows in
+    /// term.
+    ///
+    /// **What gives a hold its test week** (#794): the test is the entry test
+    /// of whatever runs next, so it is that programme's.
+    pub fn following(&self, chain: Chain, concurrent: Concurrent, start: Date) -> Option<Cycling> {
+        let weeks = i64::from(concurrent.weeks());
+        let end = start.checked_add(jiff::Span::new().weeks(weeks)).ok()?;
+        self.next(chain, Some(concurrent.cycling()), end)
+            .map(Concurrent::cycling)
+    }
 }
 
 /// Whole weeks from one Monday to another, `None` if `to` is before `from`.

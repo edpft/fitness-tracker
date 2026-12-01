@@ -260,7 +260,7 @@ fn a_test_that_never_runs_its_session_is_refused() {
             week: mondays,
             shape: AuthoredShape::Test {
                 reps: count,
-                provided: None,
+                programme: None,
                 asserted: None,
             },
         },

@@ -19,11 +19,12 @@
 
 use std::collections::BTreeMap;
 
-use application::{
-    PublishedCell, PublishedCycling, PublishedProgrammes, PublishedRead, SourceError,
-};
+use application::{PublishedCycling, PublishedProgrammes, SourceError};
 use domain::{
-    cycling::{CyclingSession, Interval, PublishedProgramme, Ride, RideVenue, ZoneProfile},
+    cycling::{
+        CyclingProgramme, CyclingSession, Interval, PublishedCell, PublishedProgramme, Ride,
+        RideVenue, UnreadableSession, ZoneProfile,
+    },
     measure::PositiveDuration,
     provider::{ExternalProgramme, ProgrammeName, Provider},
     sequence::NonEmpty,
@@ -33,8 +34,7 @@ use super::{
     catalogue::ClassCatalogue,
     class::ClassSession,
     skeleton::{
-        BOOST_YOUR_BASE, BUILD_YOUR_POWER_ZONES, POWER_ZONE_TEST, Placement, peak_your_power_zones,
-        power_zone_test,
+        BOOST_YOUR_BASE, BUILD_YOUR_POWER_ZONES, Placement, ftp_test, peak_your_power_zones,
     },
 };
 
@@ -160,6 +160,19 @@ pub fn session(
     Ok((CyclingSession::new(warm_up, ride, cool_down), venues))
 }
 
+/// One cell of a programme, as the domain holds it.
+fn cell(at: (u32, u32), classes: &[ClassSession]) -> PublishedCell {
+    PublishedCell {
+        ride: session(at, classes).map_err(|error| {
+            UnreadableSession(match error {
+                SourceError::Malformed { detail } => detail,
+                other => other.to_string(),
+            })
+        }),
+        measures_ftp: classes.iter().any(|class| class.is_ftp_test),
+    }
+}
+
 /// Who publishes the cycling programmes this build reads.
 const PELOTON: &str = "Peloton";
 
@@ -189,7 +202,6 @@ fn skeleton(which: PublishedCycling) -> (&'static str, Vec<Placement>) {
         PublishedCycling::Base => (BASE, BOOST_YOUR_BASE.placements().to_vec()),
         PublishedCycling::Build => (BUILD, BUILD_YOUR_POWER_ZONES.placements().to_vec()),
         PublishedCycling::Peak => (PEAK, peak_your_power_zones()),
-        PublishedCycling::Test => (POWER_ZONE_TEST, power_zone_test()),
     }
 }
 
@@ -204,25 +216,22 @@ fn named(name: &str) -> Result<ExternalProgramme, SourceError> {
 }
 
 impl PublishedProgrammes for PelotonProgrammes<'_> {
-    async fn read(&self, which: PublishedCycling) -> Result<PublishedRead, SourceError> {
+    async fn read(&self, which: PublishedCycling) -> Result<CyclingProgramme, SourceError> {
         let (name, placements) = skeleton(which);
         let fetched = fetch(self.classes, &placements).await?;
         let cells = fetched
             .iter()
-            .map(|(at, classes)| {
-                (
-                    *at,
-                    PublishedCell {
-                        ride: session(*at, classes),
-                        measures_ftp: classes.iter().any(|class| class.is_ftp_test),
-                    },
-                )
-            })
+            .map(|(at, classes)| (*at, cell(*at, classes)))
             .collect();
-        Ok(PublishedRead {
+        let testing = fetch(self.classes, &ftp_test()).await?;
+        Ok(CyclingProgramme {
             from: named(name)?,
-            programme: programme(&fetched),
+            grid: programme(&fetched),
             cells,
+            ftp_test: testing
+                .iter()
+                .next()
+                .map(|(at, classes)| cell(*at, classes)),
         })
     }
 
@@ -240,7 +249,6 @@ pub fn identify(programme: &ExternalProgramme) -> Option<PublishedCycling> {
         BASE => Some(PublishedCycling::Base),
         BUILD => Some(PublishedCycling::Build),
         PEAK => Some(PublishedCycling::Peak),
-        POWER_ZONE_TEST => Some(PublishedCycling::Test),
         _ => None,
     }
 }
@@ -268,7 +276,6 @@ mod tests {
             PublishedCycling::Base,
             PublishedCycling::Build,
             PublishedCycling::Peak,
-            PublishedCycling::Test,
         ] {
             let (name, placements) = skeleton(which);
             assert!(!placements.is_empty(), "{name} places no class");

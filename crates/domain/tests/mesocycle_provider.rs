@@ -1,0 +1,217 @@
+//! What a programme gives a plan, as a provider of mesocycles (#794).
+//!
+//! **The two standalone weeks are the programme's to choose**, and these pin
+//! the choices: a test week holds the test, and a recovery week holds none.
+
+use std::collections::BTreeMap;
+
+use domain::{
+    cycling::{
+        CyclingProgramme, CyclingSession, Interval, PublishedCell, PublishedProgramme, Ride,
+        RideVenue, ZoneProfile, zone::PowerZone,
+    },
+    measure::PositiveDuration,
+    prescription::{SbsChart, SbsDay, SbsProgramme},
+    provider::{ExternalProgramme, MesocycleProvider as _, ProgrammeName, Provider},
+    sequence::NonEmpty,
+};
+
+type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn programme(publisher: &str, name: &str) -> Fallible<ExternalProgramme> {
+    Ok(ExternalProgramme::new(
+        Provider::try_from(publisher.to_owned())?,
+        ProgrammeName::try_from(name.to_owned())?,
+    ))
+}
+
+/// A cell riding `seconds` of zone three, or measuring FTP for twenty minutes.
+fn cell(seconds: u64, called: &str, measures_ftp: bool) -> Fallible<(ZoneProfile, PublishedCell)> {
+    let ride = if measures_ftp {
+        Ride::Effort(PositiveDuration::from_seconds(1200)?)
+    } else {
+        Ride::Intervals(NonEmpty::new(vec![Interval::new(
+            PowerZone::Three,
+            PositiveDuration::from_seconds(seconds)?,
+        )])?)
+    };
+    let profile = ZoneProfile::of([&ride]);
+    let session = CyclingSession::new(PositiveDuration::from_seconds(600)?, ride, None);
+    let venue = RideVenue::new("0bc8a790d8ca49cc8355cc7411842ca9", called)?;
+    Ok((
+        profile,
+        PublishedCell {
+            ride: Ok((session, NonEmpty::of(venue, Vec::new()))),
+            measures_ftp,
+        },
+    ))
+}
+
+/// A programme of three sessions a week, `weeks` long: each week's three
+/// rides of zone three at its length, the third measuring FTP in `tests`.
+fn cycling(
+    name: &str,
+    weeks: &[[u64; 3]],
+    tests: Option<u32>,
+    ftp_test: bool,
+) -> Fallible<CyclingProgramme> {
+    let mut grid = Vec::new();
+    let mut cells = BTreeMap::new();
+    for (microcycle, week) in (1_u32..).zip(weeks) {
+        for (session, seconds) in (1_u32..).zip(week) {
+            let measures = tests == Some(microcycle) && session == 3;
+            let called = format!("µ{microcycle} session {session}");
+            let (profile, one) = cell(*seconds, &called, measures)?;
+            grid.push(((microcycle, session), profile));
+            cells.insert((microcycle, session), one);
+        }
+    }
+    Ok(CyclingProgramme {
+        from: programme("Peloton", name)?,
+        grid: PublishedProgramme::new(grid),
+        cells,
+        ftp_test: if ftp_test {
+            Some(cell(0, "20 min FTP Test Ride", true)?.1)
+        } else {
+            None
+        },
+    })
+}
+
+/// Four rising weeks and a deload whose third session is the FTP test, as
+/// Build publishes it.
+fn build_like() -> Fallible<CyclingProgramme> {
+    cycling(
+        "Build Your Power Zones",
+        &[
+            [3000, 3000, 3600],
+            [3300, 3300, 3900],
+            [3600, 3600, 4200],
+            [3900, 3900, 4500],
+            [2700, 2400, 0],
+        ],
+        Some(5),
+        true,
+    )
+}
+
+/// Two mesocycles of three rising weeks and a deload, and no FTP test, as
+/// Base publishes it.
+fn base_like() -> Fallible<CyclingProgramme> {
+    cycling(
+        "Boost Your Base",
+        &[
+            [3000, 3600, 4200],
+            [3300, 3900, 4500],
+            [3600, 4200, 4800],
+            [1800, 2700, 3000],
+            [3300, 3900, 4500],
+            [3600, 4200, 4800],
+            [3900, 4500, 5100],
+            [1800, 2700, 3000],
+        ],
+        None,
+        true,
+    )
+}
+
+fn called(week: &[PublishedCell]) -> Vec<String> {
+    week.iter()
+        .filter_map(|cell| cell.ride.as_ref().ok())
+        .map(|(_, venues)| venues.first().called().to_owned())
+        .collect()
+}
+
+/// **Build's test week is its fifth**, the test taken and the week filled up
+/// around it: the first Endurance ride and the test, in published order.
+#[test]
+fn a_programme_holding_a_test_gives_the_week_it_is_in() {
+    let build = build_like().expect("the fixture programme is valid");
+    let week = build.test_week(2).expect("Build gives a test week");
+    assert_eq!(called(&week), ["µ5 session 1", "µ5 session 3"]);
+    assert!(
+        week.iter().any(|cell| cell.measures_ftp),
+        "it holds the test"
+    );
+}
+
+/// **Base places no test, so its test week is its first deload with the shorter
+/// ride replaced by the publisher's FTP test** (operator, 2026-12-01).
+#[test]
+fn a_programme_holding_no_test_gives_its_deload_with_the_test_in_it() {
+    let base = base_like().expect("the fixture programme is valid");
+    let week = base.test_week(2).expect("Base gives a test week");
+    assert_eq!(called(&week), ["20 min FTP Test Ride", "µ4 session 2"]);
+}
+
+/// **No test of its own and no publisher's test is no test week**, rather than
+/// a week of ordinary riding wearing the name.
+#[test]
+fn nothing_to_test_with_is_no_test_week() {
+    let base = cycling(
+        "Boost Your Base",
+        &[[3000, 3600, 4200], [3300, 3900, 4500], [1800, 2700, 3000]],
+        None,
+        false,
+    )
+    .expect("the fixture programme is valid");
+    assert_eq!(base.test_week(2), None);
+}
+
+/// **A recovery week tests nothing** (#336): Build's is its fifth week without
+/// the test.
+#[test]
+fn a_recovery_week_drops_the_test() {
+    let build = build_like().expect("the fixture programme is valid");
+    let week = build.recovery_week(2).expect("Build gives a recovery week");
+    assert_eq!(called(&week), ["µ5 session 1", "µ5 session 2"]);
+    assert!(!week.iter().any(|cell| cell.measures_ftp));
+}
+
+fn squat() -> Fallible<SbsProgramme> {
+    Ok(SbsProgramme::new(
+        programme("Stronger By Science", "Squat 2x Int")?,
+        SbsChart::published()?,
+    ))
+}
+
+/// **Squat 2x Int's test week is its taper and one-repetition maximum**, read
+/// off the chart rather than named as week 4.
+#[test]
+fn squat_two_times_int_tests_in_its_taper_week() {
+    let week = squat()
+        .expect("the fixture programme is valid")
+        .test_week(2)
+        .expect("Squat 2x Int gives a test week");
+    assert!(matches!(week.second, SbsDay::Test { .. }), "{week:?}");
+    assert!(matches!(week.first, SbsDay::Percentage { .. }), "{week:?}");
+}
+
+/// **Its recovery week is its easiest day, twice** (#336).
+#[test]
+fn squat_two_times_int_recovers_on_its_easiest_day() {
+    let squat = squat().expect("the fixture programme is valid");
+    let week = squat
+        .recovery_week(2)
+        .expect("Squat 2x Int gives a recovery week");
+    assert_eq!(Some(week.first), squat.chart().recovery());
+    assert_eq!(week.first, week.second);
+}
+
+/// **A mesocycle is one cycle of the chart ending on its test**, cut from the
+/// front when it is shorter (#732), and nothing longer than the chart.
+#[test]
+fn squat_two_times_int_gives_a_cycle_ending_on_its_test() {
+    let squat = squat().expect("the fixture programme is valid");
+    let weeks = |count: usize| -> Vec<Vec<u32>> {
+        squat
+            .mesocycles(count, 2)
+            .iter()
+            .map(|from| from.microcycles().collect())
+            .collect()
+    };
+    assert_eq!(weeks(4), [vec![1, 2, 3, 4]]);
+    assert_eq!(weeks(3), [vec![2, 3, 4]]);
+    assert!(weeks(5).is_empty());
+    assert!(weeks(0).is_empty());
+}

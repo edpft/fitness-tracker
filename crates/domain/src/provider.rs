@@ -15,8 +15,8 @@
 //!
 //! What this module holds is the upper relation — an external programme and who
 //! published it — together with which of its microcycles a mesocycle took. The
-//! lower one is not a stored fact but an act: asking a programme for a shape,
-//! which is `cycling::shape` and decision 0036.
+//! lower one is not a stored fact but an act, and [`MesocycleProvider`] is its
+//! contract: what a programme gives a plan when asked (#794).
 //!
 //! **Not `cycling`'s, though that is where it started.** A `PublishedMicrocycle`
 //! carried "which microcycle of which programme" from the day the cycling side
@@ -306,4 +306,44 @@ impl fmt::Display for ProvidedFrom {
             write!(f, "micros {}", numbers.join("-"))
         }
     }
+}
+
+/// A programme, as a provider of mesocycles: what it gives a plan.
+///
+/// **The lower relation of the module doc, as a contract.** The operator,
+/// 2026-12-01: *"a mesocycle provider, be that a Peloton programme, an SBS
+/// chart, or something we build provides a test week in the same way that it
+/// needs to provide a mesocycle. This is the sort of thing that should be part
+/// of the trait contract."* So a programme that cannot say all three does not
+/// compile as one.
+///
+/// **One implementation per programme, never per publisher.** *Squat 2x Int* is
+/// one and *Build Your Power Zones* another; Stronger By Science and Peloton
+/// are names in the record (operator, 2026-12-01: *"SBS is to Squat 2x Int as
+/// Peloton is to Build, Peak, and Base"*).
+///
+/// **The two standalone weeks are the programme's to choose** (operator,
+/// 2026-11-12): which of its weeks is a test or a recovery week is its
+/// business, and the record names the kind of week and the programme rather
+/// than a microcycle of it.
+pub trait MesocycleProvider {
+    /// One week of its sessions.
+    type Week;
+    /// One mesocycle of it, in the shape asked for.
+    type Mesocycle;
+
+    /// Which programme this is, and who published it.
+    fn programme(&self) -> &ExternalProgramme;
+
+    /// Its mesocycles, each asked for `weeks` microcycles of `sessions`: in the
+    /// programme's order, and only those that can answer.
+    fn mesocycles(&self, weeks: usize, sessions: usize) -> Vec<Self::Mesocycle>;
+
+    /// The week it gives a plan to test in: `None` where it cannot make one of
+    /// `sessions`.
+    fn test_week(&self, sessions: usize) -> Option<Self::Week>;
+
+    /// The week it gives a plan to recover in (#336): `None` where it cannot
+    /// make one of `sessions`.
+    fn recovery_week(&self, sessions: usize) -> Option<Self::Week>;
 }

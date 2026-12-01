@@ -906,15 +906,13 @@ fn test_standing(test: &domain::prescription::Test, standing: &application::Ladd
         }
     }
     let role = domain::prescription::Test::ROLE;
-    match test.provided() {
-        // A published week states both its days, so the other one is the
-        // taper the programme puts before its own test rather than anything
-        // inherited. Naming the programme is the point: it is what says the
-        // light session exists at all.
-        Some(provided) => println!(
-            "  the {role} session is the test; the other is {} {}, off the same target",
-            provided.programme(),
-            provided,
+    match test.programme() {
+        // A programme's test week states both its days, so the other one is
+        // the taper the programme puts before its own test rather than
+        // anything inherited. Naming the programme is the point: it is what
+        // says the light session exists at all.
+        Some(programme) => println!(
+            "  the {role} session is the test; the other is the first day of {programme}'s test week, off the same target",
         ),
         None => println!("  the {role} session is the test; the other is the previous mesocycle's"),
     }
