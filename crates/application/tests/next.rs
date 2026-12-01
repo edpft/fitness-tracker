@@ -478,6 +478,7 @@ impl application::calendars::KeptCalendars for Unreachable {
         &self,
         _calendar: application::Calendar,
         _at: jiff::Timestamp,
+        _today: jiff::civil::Date,
         _refetch: application::next::Refetch,
     ) -> Result<Result<application::next::Found, application::next::StepFailure>, StoreError> {
         Ok(Err(application::next::StepFailure::Source(
@@ -490,6 +491,7 @@ impl application::calendars::KeptCalendars for Unreachable {
         &self,
         _calendar: application::Calendar,
         _at: jiff::Timestamp,
+        _today: jiff::civil::Date,
         _refetch: application::next::Refetch,
     ) -> Result<bool, StoreError> {
         Ok(true)
@@ -502,6 +504,7 @@ impl application::calendars::KeptCalendars for Answering {
         &self,
         _calendar: application::Calendar,
         _at: jiff::Timestamp,
+        _today: jiff::civil::Date,
         _refetch: application::next::Refetch,
     ) -> Result<Result<application::next::Found, application::next::StepFailure>, StoreError> {
         Ok(Ok(application::next::Found::Unchanged))
@@ -510,6 +513,7 @@ impl application::calendars::KeptCalendars for Answering {
         &self,
         _calendar: application::Calendar,
         _at: jiff::Timestamp,
+        _today: jiff::civil::Date,
         _refetch: application::next::Refetch,
     ) -> Result<bool, StoreError> {
         Ok(false)

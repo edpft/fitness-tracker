@@ -754,6 +754,7 @@ fn found(span: &Span, outcome: &Result<Found, StepFailure>) {
                     NotDue::UntilTomorrow => "until tomorrow",
                     NotDue::Fetched { .. } => "fetched",
                     NotDue::Follows(_) => "follows",
+                    NotDue::PublishedTo(_) => "published to",
                     NotDue::NoSession(_) => "no session",
                 },
             );
