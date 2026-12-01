@@ -767,6 +767,7 @@ spanned! {
     }
     held {
             fn kept(&self, calendar: Calendar) -> Result<Option<Kept>, StoreError> on |_| Reads::of([Node::Generation(Generation::Calendar(calendar))]);
+            fn published_to(&self, calendar: Calendar) -> Result<Option<Date>, StoreError> on |_| Reads::of([Node::Generation(Generation::Calendar(calendar))]);
     }
 }
 

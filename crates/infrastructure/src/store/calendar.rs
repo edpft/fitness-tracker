@@ -8,7 +8,7 @@ use application::{
     Calendar, CalendarStore, HolidayCalendar, Kept, Served, SourceError, StoreError,
 };
 use domain::schedule::Holidays;
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use sqlx::SqlitePool;
 
 use super::{authoring::Authoring, store_error};
@@ -74,6 +74,23 @@ impl CalendarStore for SqliteCalendarStore {
             })
         })
         .transpose()
+    }
+
+    /// **Read from the body as served**, by the adapter that reads the feed,
+    /// so what a calendar publishes is decided in one place. A body that cannot
+    /// be read publishes nothing, so it is asked for again.
+    async fn published_to(&self, calendar: Calendar) -> Result<Option<Date>, StoreError> {
+        let Some(kept) = self.kept(calendar).await? else {
+            return Ok(None);
+        };
+        Ok(match calendar {
+            Calendar::School => school_holidays(&kept.served.body)
+                .ok()
+                .and_then(|holidays| holidays.school_published_to()),
+            Calendar::Public => public_holidays(&kept.served.body)
+                .ok()
+                .and_then(|holidays| holidays.public_published_to()),
+        })
     }
 
     async fn keep(

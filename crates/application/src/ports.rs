@@ -3600,6 +3600,17 @@ pub trait CalendarStore {
         calendar: Calendar,
     ) -> impl Future<Output = Result<Option<Kept>, StoreError>> + Send;
 
+    /// The last date what is kept of `calendar` publishes, or `None` where
+    /// none is kept or what is kept publishes no date that can be read.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] if the store is unavailable.
+    fn published_to(
+        &self,
+        calendar: Calendar,
+    ) -> impl Future<Output = Result<Option<Date>, StoreError>> + Send;
+
     /// Keep what `calendar`'s publisher served when asked at `asked`, in place
     /// of what it served before.
     ///

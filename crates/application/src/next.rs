@@ -138,6 +138,9 @@ pub enum NotDue {
     Fetched { within: Duration },
     /// The stream it is enumerated from has landed nothing since.
     Follows(LandingStream),
+    /// A calendar whose kept copy is published to this date, a month or more
+    /// after today (#961).
+    PublishedTo(Date),
     /// No session of the discipline could have been performed since it was
     /// last fetched.
     NoSession(Discipline),
@@ -151,6 +154,7 @@ impl std::fmt::Display for NotDue {
                 write!(f, "fetched in the last {} minutes", within.as_secs() / 60)
             }
             Self::Follows(stream) => write!(f, "nothing new from {stream}"),
+            Self::PublishedTo(date) => write!(f, "published to {date}"),
             Self::NoSession(discipline) => write!(f, "no {discipline} session prescribed"),
         }
     }
@@ -1693,7 +1697,12 @@ where
                 && self
                     .ports
                     .holidays
-                    .due(calendar, judge.at.as_timestamp(), self.ports.refetch)
+                    .due(
+                        calendar,
+                        judge.at.as_timestamp(),
+                        judge.now.date,
+                        self.ports.refetch,
+                    )
                     .await?
             {
                 return Ok(true);
@@ -2117,6 +2126,7 @@ where
                         self.ports.holidays.ask(
                             calendar,
                             judge.at.as_timestamp(),
+                            judge.now.date,
                             self.ports.refetch,
                         ),
                     )
