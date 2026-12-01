@@ -1916,7 +1916,10 @@ pub fn pattern_recorded(
     );
     week_slots(
         pattern.slots(),
-        Some(&domain::planner::allocations(pattern.slots(), limits)),
+        Some(&domain::planner::ordinary_allocations(
+            pattern.slots(),
+            limits,
+        )),
     );
 }
 
@@ -1957,7 +1960,7 @@ pub fn schedule(diary: &domain::schedule::Diary) {
         println!("{heading}, from {} ({})", week.from(), week.zone().id());
         week_slots(
             week.slots(),
-            Some(&domain::planner::allocations(
+            Some(&domain::planner::ordinary_allocations(
                 week.slots(),
                 domain::planner::Limits::STATED,
             )),
