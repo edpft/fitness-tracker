@@ -23,7 +23,7 @@ use domain::{
     planner,
     planner::Discipline,
     prescription::{
-        GymMesocycle, Progression, SbsChart, SbsProgramme,
+        GymMesocycle, Progression, SbsProgramme,
         authored::{Authored, Shape},
         schedule::Skip,
     },
@@ -775,10 +775,7 @@ fn gym_shapes(
     positions: Option<&[u32]>,
 ) -> Result<Vec<(Date, Shape)>, CommitError> {
     let sbs = Gym::Sbs.weeks();
-    let provider = SbsProgramme::new(
-        programme.clone(),
-        SbsChart::published().map_err(|error| unbuildable(&error))?,
-    );
+    let provider = SbsProgramme::of(programme.clone()).map_err(|error| unbuildable(&error))?;
     let gives =
         |what: &str| unbuildable(&format!("{} gives no {what}", provider.programme().name()));
     Ok(match gym {

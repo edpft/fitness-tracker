@@ -1435,6 +1435,12 @@ pub enum UnderivableReason {
          it runs only the test"
     )]
     NoEntryTestLightLoad,
+    /// A chart day of more than one line, or of sets on the minute, which
+    /// *DL 1x Int* states and nothing prescribes yet (#974).
+    #[error(
+        "the chart's day runs several lines or sets on the minute, which is not prescribed yet"
+    )]
+    SeveralLines,
 }
 
 /// The projection of the performed record that prescription reads.

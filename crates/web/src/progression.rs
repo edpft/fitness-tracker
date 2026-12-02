@@ -16,7 +16,7 @@ use domain::{
     measure::{Duration, Kg, RepCount, Spans},
     prescription::{
         BackOff, ByIntensity, LinearProgression, LinearRest, Percentage, ResetProtocol, SbsChart,
-        SbsDay, SbsProgression, SbsRest, Target, TopSetReps, WarmupStep,
+        SbsProgression, SbsRest, Target, TopSetReps, WarmupStep,
     },
     sequence::NonEmpty,
 };
@@ -180,22 +180,14 @@ pub fn linear_form(fields: &Fields) -> Markup {
     }
 }
 
-pub fn chart_table(chart: &SbsChart) -> Markup {
+pub fn chart_table(name: &str, chart: &SbsChart) -> Markup {
     html! {
-        p.legend { "SBS's chart, as it publishes it, with your week 4 first session." }
+        p.legend { (name) }
         table.chart {
             @for (week, session, day) in chart.days() {
                 tr {
                     td { "Week " (week) ", " (session) }
-                    td {
-                        @match day {
-                            SbsDay::Percentage { sets, reps, share } => { (sets) " × " (reps) " @ " (share) }
-                            SbsDay::RepMax { reps, back_off_sets, back_off_reps } => {
-                                (reps) "RM, then " (back_off_sets) " × " (back_off_reps)
-                            }
-                            SbsDay::Test { reps } => { "a test at " (reps) }
-                        }
-                    }
+                    td { (day) }
                 }
             }
         }

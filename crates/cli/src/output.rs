@@ -492,6 +492,44 @@ pub fn mesocycle_authored(
     authored_parameters(&parameters.planned_with, &parameters.scales);
 }
 
+/// What a provided cycle runs: its chart's first days, and whether the
+/// maximum moves inside it.
+fn provided_plan(mesocycle: &GymMesocycle) {
+    println!(
+        "  opening from whatever the mesocycle before it measures, \
+         and it does not stay fixed"
+    );
+    let chart = mesocycle.chart().ok().flatten();
+    let first_days: Vec<String> = chart
+        .iter()
+        .flat_map(domain::prescription::SbsChart::days)
+        .filter_map(|(_, session, day)| match (session, &day) {
+            (
+                domain::prescription::SbsSession::First,
+                domain::prescription::SbsDay::Percentage(_),
+            ) => Some(day.to_string()),
+            _ => None,
+        })
+        .collect();
+    println!(
+        "  four weeks, stated by the chart: {}",
+        first_days.join("; ")
+    );
+    let moves = chart
+        .iter()
+        .flat_map(domain::prescription::SbsChart::days)
+        .any(|(_, _, day)| matches!(day, domain::prescription::SbsDay::RepMax { .. }));
+    if moves {
+        println!(
+            "  the second session of each week finds a rep max, and that \
+             result is what the next week is a share of"
+        );
+    } else {
+        println!("  every week is a share of the maximum it opened on");
+    }
+    println!("  week 4 ends on a test, which opens the next cycle");
+}
+
 /// What this programme's template makes of its anchor.
 ///
 /// Split out because it is three unrelated reports sharing a `match`, and
@@ -517,50 +555,20 @@ fn authored_plan(mesocycle: &GymMesocycle, with: &application::PlannedWith) {
             }
         }
         GymMesocycle::Recovery(recovery) => {
-            let session = domain::prescription::SbsChart::published()
+            let session = mesocycle
+                .chart()
                 .ok()
+                .flatten()
                 .and_then(|chart| chart.recovery())
-                .and_then(|day| match day {
-                    domain::prescription::SbsDay::Percentage { sets, reps, share } => {
-                        Some(format!("{sets}×{reps} @ {share}"))
-                    }
-                    domain::prescription::SbsDay::RepMax { .. }
-                    | domain::prescription::SbsDay::Test { .. } => None,
-                });
+                .map(|day| day.to_string());
             println!(
-                "  recovery from {}: {}, in both sessions of the week",
+                "  recovery from {}: {}, in each session of the week",
                 recovery.programme().name(),
                 session.as_deref().unwrap_or("its easiest session"),
             );
             println!("  a share of the maximum the term left behind, and it tests nothing");
         }
-        GymMesocycle::Progression(Progression::Provided { .. }) => {
-            println!(
-                "  opening from whatever the mesocycle before it measures, \
-                 and it does not stay fixed"
-            );
-            let chart = domain::prescription::SbsChart::published();
-            let first_days: Vec<String> = chart
-                .iter()
-                .flat_map(domain::prescription::SbsChart::days)
-                .filter_map(|(_, session, day)| match (session, day) {
-                    (
-                        domain::prescription::SbsSession::First,
-                        domain::prescription::SbsDay::Percentage { sets, reps, share },
-                    ) => Some(format!("{sets}×{reps} @ {share}")),
-                    _ => None,
-                })
-                .collect();
-            println!(
-                "  four weeks, stated by the chart: {}",
-                first_days.join(", ")
-            );
-            println!(
-                "  the second session of each week finds a rep max, and that \
-                 result is what the next week is a share of"
-            );
-            println!("  week 4 ends on a test, which opens the next cycle");
-        }
+        GymMesocycle::Progression(Progression::Provided { .. }) => provided_plan(mesocycle),
         GymMesocycle::Progression(Progression::Linear(_)) => {
             println!(
                 "  it opens {} off the failed load of whatever measured the \
@@ -656,7 +664,10 @@ pub fn designs_in_force(
     workouts: [(&str, jiff::Timestamp, &domain::prescription::Workout); 2],
     linear: (jiff::Timestamp, &domain::prescription::LinearProgression),
     sbs: (jiff::Timestamp, &domain::prescription::SbsProgression),
-    chart: &domain::prescription::SbsChart,
+    charts: &[(
+        domain::prescription::PublishedSbs,
+        domain::prescription::SbsChart,
+    )],
     scales: &domain::prescription::Scales,
 ) {
     for (index, (which, at, workout)) in workouts.into_iter().enumerate() {
@@ -715,23 +726,14 @@ pub fn designs_in_force(
         sbs.rest.across, sbs.rest.rep_max, sbs.rest.back_off, sbs.rest.attempt,
     );
     ramp(&sbs.warmup);
-    println!("  SBS's chart");
-    for (week, session, day) in chart.days() {
-        use domain::prescription::{SbsDay, SbsSession};
-        let label = match session {
-            SbsSession::First => format!("  week {week}"),
-            SbsSession::Second => "        ".to_owned(),
-        };
-        match day {
-            SbsDay::Percentage { sets, reps, share } => {
-                println!("{label}  {sets}×{reps} @ {share}");
-            }
-            SbsDay::RepMax {
-                reps,
-                back_off_sets,
-                back_off_reps,
-            } => println!("{label}  {reps}RM, then {back_off_sets}×{back_off_reps}"),
-            SbsDay::Test { reps } => println!("{label}  a test at {reps}"),
+    for (published, chart) in charts {
+        println!("  {}", published.name());
+        for (week, session, day) in chart.days() {
+            let label = match session {
+                domain::prescription::SbsSession::First => format!("  week {week}"),
+                domain::prescription::SbsSession::Second => "        ".to_owned(),
+            };
+            println!("{label}  {day}");
         }
     }
 

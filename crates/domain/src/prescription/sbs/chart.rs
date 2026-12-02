@@ -1,4 +1,5 @@
-//! Stronger By Science's two-day intermediate squat routine, transcribed.
+//! Stronger By Science's published charts, transcribed: *Squat 2x Int* and *DL
+//! 1x Int*.
 //!
 //! **A published chart, not a derivation** (decision 0024). Every other
 //! programme in this crate computes its loads: [`linear`](super::linear) from a
@@ -14,11 +15,21 @@
 //! other.
 //!
 //! ```text
+//! Squat 2x Int
 //! week 1   5×5 @ 80%          1×8 @ 8RM, then 3×5–6 @ 8RM
 //! week 2   4×3 @ 85%          1×5 @ 5RM, then 3×3–4 @ 5RM
 //! week 3   3×1 @ 90%          1×3 @ 3RM, then 3×1–2 @ 3RM
 //! week 4   3×3 @ 75%          1×1 @ 1RM
+//!
+//! DL 1x Int
+//! week 1   4×5 @ 80%, 6×3 @ 60% EMOM
+//! week 2   2×1 @ 90%, 3×3 @ 85%, 6×3 @ 65% EMOM
+//! week 3   6×3 @ 70% EMOM
+//! week 4   1×1 @ 1RM
 //! ```
+//!
+//! **Nothing in *DL 1x Int* moves the maximum inside the cycle**: it has no
+//! repetition-maximum day, so every share is of the maximum it opened on.
 //!
 //! **The operator runs the front squat on both days.** The published routine
 //! puts a back squat on day 1 and a front squat on day 2; which lift a
@@ -47,7 +58,46 @@ use std::fmt;
 use crate::{
     measure::{Kg, RepCount},
     prescription::{parameters::Percentage, target::Target},
+    sequence::NonEmpty,
 };
+
+/// How a line's sets are spaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// With the operator's SBS rest between them (#192).
+    Rested,
+    /// A set starts on each minute, and the rest is whatever of the minute the
+    /// set leaves. SBS write it "EMOM", and the operator, 2026-12-02: *"Keep
+    /// EMOM as SBS write it."*
+    EveryMinute,
+}
+
+/// One line of a percentage day: sets across at a share of the maximum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SbsLine {
+    pub sets: RepCount,
+    pub reps: RepCount,
+    pub share: Percentage,
+    pub pace: Pace,
+}
+
+impl SbsLine {
+    /// Its working repetitions: sets times reps.
+    #[must_use]
+    pub const fn volume(&self) -> u32 {
+        self.sets.as_u32().saturating_mul(self.reps.as_u32())
+    }
+}
+
+impl fmt::Display for SbsLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}×{} @ {}", self.sets, self.reps, self.share)?;
+        match self.pace {
+            Pace::Rested => Ok(()),
+            Pace::EveryMinute => f.write_str(" EMOM"),
+        }
+    }
+}
 
 /// What one day of the chart prescribes.
 ///
@@ -55,14 +105,12 @@ use crate::{
 /// programme.** A repetition-maximum day states no load at all: the operator
 /// works up to the heaviest set of `reps` he can manage, and the back-offs are
 /// at whatever that turned out to be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SbsDay {
-    /// Sets across at a share of the maximum current this week.
-    Percentage {
-        sets: RepCount,
-        reps: RepCount,
-        share: Percentage,
-    },
+    /// Lines of sets across, in the order the day runs them, each at a share
+    /// of the maximum current this week. *Squat 2x Int* states one a day and
+    /// *DL 1x Int* up to three.
+    Percentage(NonEmpty<SbsLine>),
     /// Work up to a repetition maximum, then back off at that load.
     ///
     /// **A count and no load, because the load is discovered.** Decision 0023
@@ -87,7 +135,37 @@ impl SbsDay {
     pub const fn sets_the_maximum(&self) -> Option<RepCount> {
         match self {
             Self::RepMax { reps, .. } | Self::Test { reps } => Some(*reps),
-            Self::Percentage { .. } => None,
+            Self::Percentage(_) => None,
+        }
+    }
+
+    /// The heaviest share a percentage day states. `None` for a day that
+    /// states no share, because it works up to a maximum.
+    #[must_use]
+    pub fn heaviest(&self) -> Option<Percentage> {
+        match self {
+            Self::Percentage(lines) => lines
+                .iter()
+                .map(|line| line.share)
+                .max_by_key(|share| share.as_basis_points()),
+            Self::RepMax { .. } | Self::Test { .. } => None,
+        }
+    }
+}
+
+impl fmt::Display for SbsDay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Percentage(lines) => {
+                let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+                f.write_str(&lines.join(", "))
+            }
+            Self::RepMax {
+                reps,
+                back_off_sets,
+                back_off_reps,
+            } => write!(f, "{reps}RM, then {back_off_sets}×{back_off_reps}"),
+            Self::Test { reps } => write!(f, "a test at {reps}"),
         }
     }
 }
@@ -125,19 +203,30 @@ impl CompletedSet {
 /// A day's position in the week. The chart runs two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SbsSession {
-    /// The percentage day. Monday, on the operator's schedule.
+    /// The week's first day: *Squat 2x Int*'s percentage day, and *DL 1x
+    /// Int*'s only one.
     First,
-    /// The repetition-maximum day, and in week 4 the test. Friday, which
-    /// `programme_weekday` already records as his heavy day.
+    /// *Squat 2x Int*'s repetition-maximum day, and in week 4 its test.
     Second,
 }
 
 impl SbsSession {
+    /// Both, in the order a week runs them.
+    pub const ALL: [Self; 2] = [Self::First, Self::Second];
+
     /// The stable key. Persisted, so it outlives a rename.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::First => "first",
             Self::Second => "second",
+        }
+    }
+
+    /// Where it falls in the week, from nought.
+    const fn index(self) -> usize {
+        match self {
+            Self::First => 0,
+            Self::Second => 1,
         }
     }
 }
@@ -150,17 +239,23 @@ impl fmt::Display for SbsSession {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidSbs {
-    /// A value in [`SbsChart::published`] that does not build: a defect in this
+    /// A value in a published chart that does not build: a defect in this
     /// build, not anything the operator did.
     #[error("SBS's published chart will not build ({detail}) — this is a defect in this build")]
     Unbuildable { detail: String },
     #[error("the chart runs four weeks, so week {week} is not one of them")]
     NoSuchWeek { week: u32 },
     #[error(
-        "the chart closes on a test in week 4's second session and holds no other, \
+        "the chart closes on a test in week 4's last session and holds no other, \
          and week {week}'s {session} session breaks that"
     )]
     TestOutOfPlace { week: u32, session: SbsSession },
+    #[error("every week of a chart runs the same one or two sessions, and week {week} does not")]
+    Uneven { week: u32 },
+    #[error("week {week} of the chart has no {session} session")]
+    NoSuchSession { week: u32, session: SbsSession },
+    #[error("this build holds no SBS programme called {programme}")]
+    Unpublished { programme: String },
     #[error(
         "SBS's table names no training maximum for a {reps}-repetition maximum, so \
          week {week} could not move the maximum"
@@ -171,22 +266,42 @@ pub enum InvalidSbs {
 /// How many weeks one cycle of the chart runs.
 pub const WEEKS: u32 = 4;
 
-/// One week of the chart: its two days.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SbsWeek {
-    pub first: SbsDay,
-    pub second: SbsDay,
+/// One week of the chart: its days, in the order the week runs them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SbsWeek(NonEmpty<SbsDay>);
+
+impl SbsWeek {
+    pub const fn new(days: NonEmpty<SbsDay>) -> Self {
+        Self(days)
+    }
+
+    /// The day a session of the week runs, if the week has that many.
+    #[must_use]
+    pub fn day(&self, session: SbsSession) -> Option<&SbsDay> {
+        self.0.iter().nth(session.index())
+    }
+
+    /// Its days, each with the session it is.
+    pub fn days(&self) -> impl Iterator<Item = (SbsSession, &SbsDay)> {
+        SbsSession::ALL.into_iter().zip(self.0.iter())
+    }
+
+    /// How many sessions it runs.
+    #[must_use]
+    pub const fn sessions(&self) -> usize {
+        self.0.count()
+    }
 }
 
 /// The chart: what each day of the four weeks prescribes.
 ///
 /// **Its values are stated when the programme is designed, and its shape is
-/// not** (§ 14.1, amended 2026-10-26, #192). Four weeks of two days, closing on
-/// a test in week 4's second session and holding no other — the test is what
-/// anchors the next cycle, and [`GymMesocycle::tests_in`] reads the week it
-/// falls in from the shape. Every repetition maximum is one SBS's table turns
-/// into a training maximum, because a day that cannot move the maximum is not
-/// one this chart can run.
+/// not** (§ 14.1, amended 2026-10-26, #192). Four weeks of the same one or two
+/// sessions, closing on a test in week 4's last session and holding no other —
+/// the test is what anchors the next cycle, and [`GymMesocycle::tests_in`] reads
+/// the week it falls in from the shape. Every repetition maximum is one SBS's
+/// table turns into a training maximum, because a day that cannot move the
+/// maximum is not one this chart can run.
 ///
 /// [`GymMesocycle::tests_in`]: crate::prescription::GymMesocycle::tests_in
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,13 +312,21 @@ pub struct SbsChart {
 impl SbsChart {
     /// # Errors
     ///
-    /// [`InvalidSbs::TestOutOfPlace`] for a test anywhere but week 4's second
-    /// session, or none there, and [`InvalidSbs::NoShare`] for a repetition
-    /// maximum SBS's table does not name.
+    /// [`InvalidSbs::Uneven`] for weeks of different lengths, or of more
+    /// sessions than [`SbsSession`] names; [`InvalidSbs::TestOutOfPlace`] for a
+    /// test anywhere but week 4's last session, or none there; and
+    /// [`InvalidSbs::NoShare`] for a repetition maximum SBS's table does not
+    /// name.
     pub fn new(weeks: [SbsWeek; 4]) -> Result<Self, InvalidSbs> {
+        let sessions = weeks[0].sessions();
+        for (week, days) in (1_u32..).zip(&weeks) {
+            if days.sessions() != sessions || sessions > SbsSession::ALL.len() {
+                return Err(InvalidSbs::Uneven { week });
+            }
+        }
         let chart = Self { weeks };
         for (week, session, day) in chart.days() {
-            let closes = week == WEEKS && session == SbsSession::Second;
+            let closes = week == WEEKS && session.index().saturating_add(1) == sessions;
             if matches!(day, SbsDay::Test { .. }) != closes {
                 return Err(InvalidSbs::TestOutOfPlace { week, session });
             }
@@ -230,44 +353,58 @@ impl SbsChart {
     ///
     /// [`InvalidSbs::Unbuildable`] if a value written here does not build, which
     /// a test pins against.
-    pub fn published() -> Result<Self, InvalidSbs> {
-        let unbuildable = |detail: &dyn fmt::Display| InvalidSbs::Unbuildable {
-            detail: detail.to_string(),
+    pub fn squat_2x_int() -> Result<Self, InvalidSbs> {
+        let day = |line: Result<SbsLine, InvalidSbs>| -> Result<SbsDay, InvalidSbs> {
+            Ok(SbsDay::Percentage(NonEmpty::of(line?, Vec::new())))
         };
-        let count = |reps: u32| RepCount::new(reps).map_err(|error| unbuildable(&error));
-        let percentage_day = |sets: u32, reps: u32, points: i32| -> Result<SbsDay, InvalidSbs> {
-            Ok(SbsDay::Percentage {
-                sets: count(sets)?,
-                reps: count(reps)?,
-                share: Percentage::from_basis_points(points)
-                    .map_err(|error| unbuildable(&error))?,
-            })
-        };
-        let rep_max = |reps: u32, sets: u32, low: u32, high: u32| -> Result<SbsDay, InvalidSbs> {
-            Ok(SbsDay::RepMax {
-                reps: count(reps)?,
-                back_off_sets: count(sets)?,
-                back_off_reps: Target::between(count(low)?, count(high)?)
-                    .ok_or_else(|| unbuildable(&"a rep range runs low-high and must span"))?,
-            })
+        let week = |first: Result<SbsDay, InvalidSbs>,
+                    second: Result<SbsDay, InvalidSbs>|
+         -> Result<SbsWeek, InvalidSbs> {
+            Ok(SbsWeek::new(NonEmpty::of(first?, vec![second?])))
         };
         Self::new([
-            SbsWeek {
-                first: percentage_day(5, 5, 8000)?,
-                second: rep_max(8, 3, 5, 6)?,
-            },
-            SbsWeek {
-                first: percentage_day(4, 3, 8500)?,
-                second: rep_max(5, 3, 3, 4)?,
-            },
-            SbsWeek {
-                first: percentage_day(3, 1, 9000)?,
-                second: rep_max(3, 3, 1, 2)?,
-            },
-            SbsWeek {
-                first: percentage_day(3, 3, 7500)?,
-                second: SbsDay::Test { reps: count(1)? },
-            },
+            week(day(rested(5, 5, 8000)), rep_max(8, 3, 5, 6))?,
+            week(day(rested(4, 3, 8500)), rep_max(5, 3, 3, 4))?,
+            week(day(rested(3, 1, 9000)), rep_max(3, 3, 1, 2))?,
+            week(
+                day(rested(3, 3, 7500)),
+                Ok(SbsDay::Test { reps: count(1)? }),
+            )?,
+        ])
+    }
+
+    /// Stronger By Science's one-day intermediate deadlift chart, as SBS
+    /// publish it.
+    ///
+    /// Transcribed from the `DL 1x Int` tab of the operator's copy of SBS's *28
+    /// Training Programs* workbook, read 2026-12-02. Its rows are dropped: a
+    /// session's accessories are the operator's workout design (#192), as they
+    /// were under *Squat 2x Int*, whose tab has none.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSbs::Unbuildable`] if a value written here does not build, which
+    /// a test pins against.
+    pub fn dl_1x_int() -> Result<Self, InvalidSbs> {
+        let day = |head: Result<SbsLine, InvalidSbs>,
+                   tail: Vec<Result<SbsLine, InvalidSbs>>|
+         -> Result<SbsWeek, InvalidSbs> {
+            Ok(SbsWeek::new(NonEmpty::of(
+                SbsDay::Percentage(NonEmpty::of(
+                    head?,
+                    tail.into_iter().collect::<Result<_, _>>()?,
+                )),
+                Vec::new(),
+            )))
+        };
+        Self::new([
+            day(rested(4, 5, 8000), vec![every_minute(6, 3, 6000)])?,
+            day(
+                rested(2, 1, 9000),
+                vec![rested(3, 3, 8500), every_minute(6, 3, 6500)],
+            )?,
+            day(every_minute(6, 3, 7000), Vec::new())?,
+            SbsWeek::new(NonEmpty::of(SbsDay::Test { reps: count(1)? }, Vec::new())),
         ])
     }
 
@@ -275,18 +412,23 @@ impl SbsChart {
     ///
     /// # Errors
     ///
-    /// [`InvalidSbs::NoSuchWeek`] outside weeks one to four.
+    /// [`InvalidSbs::NoSuchWeek`] outside weeks one to four, and
+    /// [`InvalidSbs::NoSuchSession`] for a session the week does not run.
     pub fn day(&self, week: u32, session: SbsSession) -> Result<SbsDay, InvalidSbs> {
         let index = usize::try_from(week.checked_sub(1).ok_or(InvalidSbs::NoSuchWeek { week })?)
             .map_err(|_| InvalidSbs::NoSuchWeek { week })?;
-        let at = self
-            .weeks
+        self.weeks
             .get(index)
-            .ok_or(InvalidSbs::NoSuchWeek { week })?;
-        Ok(match session {
-            SbsSession::First => at.first,
-            SbsSession::Second => at.second,
-        })
+            .ok_or(InvalidSbs::NoSuchWeek { week })?
+            .day(session)
+            .cloned()
+            .ok_or(InvalidSbs::NoSuchSession { week, session })
+    }
+
+    /// How many sessions each of its weeks runs.
+    #[must_use]
+    pub const fn sessions(&self) -> usize {
+        self.weeks[0].sessions()
     }
 
     /// The recovery session this chart provides (#336): its easiest day.
@@ -294,19 +436,20 @@ impl SbsChart {
     /// The operator, 2026-11-12: *"For SBS it's the session before the test,
     /// because that's the easiest session in the programme."* **Easiest is
     /// derived rather than named**, so a chart whose values change keeps
-    /// answering: the day with the smallest share of the maximum, and of two
-    /// at the same share the one with fewer repetitions in all. A
-    /// repetition-maximum day or the test is never easiest, since each works up
-    /// to a maximum. On the published chart it is week 4's first, `3×3 @ 75%`.
+    /// answering: the day whose heaviest share is smallest, and of two at the
+    /// same share the one with fewer repetitions in all. A repetition-maximum
+    /// day or the test is never easiest, since each works up to a maximum. On
+    /// *Squat 2x Int* it is week 4's first, `3×3 @ 75%`, and on *DL 1x Int*
+    /// week 3's `6×3 @ 70%` on the minute.
     ///
     /// `None` only for a chart with no percentage day at all.
     #[must_use]
     pub fn recovery(&self) -> Option<SbsDay> {
         self.days()
-            .filter_map(|(_, _, day)| match day {
-                SbsDay::Percentage { sets, reps, share } => Some((
-                    share.as_basis_points(),
-                    sets.as_u32().saturating_mul(reps.as_u32()),
+            .filter_map(|(_, _, day)| match &day {
+                SbsDay::Percentage(lines) => Some((
+                    day.heaviest()?.as_basis_points(),
+                    lines.iter().map(SbsLine::volume).sum::<u32>(),
                     day,
                 )),
                 SbsDay::RepMax { .. } | SbsDay::Test { .. } => None,
@@ -318,21 +461,57 @@ impl SbsChart {
     /// The week the chart tests in: the one holding its test day, which
     /// [`Self::new`] puts in week 4.
     #[must_use]
-    pub fn test_week(&self) -> Option<SbsWeek> {
-        self.weeks.iter().copied().find(|week| {
-            matches!(week.first, SbsDay::Test { .. }) || matches!(week.second, SbsDay::Test { .. })
+    pub fn test_week(&self) -> Option<&SbsWeek> {
+        self.weeks.iter().find(|week| {
+            week.days()
+                .any(|(_, day)| matches!(day, SbsDay::Test { .. }))
         })
     }
 
     /// Every day, in order: week, session, and what it prescribes.
     pub fn days(&self) -> impl Iterator<Item = (u32, SbsSession, SbsDay)> + '_ {
         (1_u32..).zip(self.weeks.iter()).flat_map(|(week, days)| {
-            [
-                (week, SbsSession::First, days.first),
-                (week, SbsSession::Second, days.second),
-            ]
+            days.days()
+                .map(move |(session, day)| (week, session, day.clone()))
         })
     }
+}
+
+/// A value written into a published chart that does not build.
+fn unbuildable(detail: &dyn fmt::Display) -> InvalidSbs {
+    InvalidSbs::Unbuildable {
+        detail: detail.to_string(),
+    }
+}
+
+fn count(reps: u32) -> Result<RepCount, InvalidSbs> {
+    RepCount::new(reps).map_err(|error| unbuildable(&error))
+}
+
+fn line(sets: u32, reps: u32, points: i32, pace: Pace) -> Result<SbsLine, InvalidSbs> {
+    Ok(SbsLine {
+        sets: count(sets)?,
+        reps: count(reps)?,
+        share: Percentage::from_basis_points(points).map_err(|error| unbuildable(&error))?,
+        pace,
+    })
+}
+
+fn rested(sets: u32, reps: u32, points: i32) -> Result<SbsLine, InvalidSbs> {
+    line(sets, reps, points, Pace::Rested)
+}
+
+fn every_minute(sets: u32, reps: u32, points: i32) -> Result<SbsLine, InvalidSbs> {
+    line(sets, reps, points, Pace::EveryMinute)
+}
+
+fn rep_max(reps: u32, sets: u32, low: u32, high: u32) -> Result<SbsDay, InvalidSbs> {
+    Ok(SbsDay::RepMax {
+        reps: count(reps)?,
+        back_off_sets: count(sets)?,
+        back_off_reps: Target::between(count(low)?, count(high)?)
+            .ok_or_else(|| unbuildable(&"a rep range runs low-high and must span"))?,
+    })
 }
 
 /// What a repetition maximum is worth, as a share of the training maximum to

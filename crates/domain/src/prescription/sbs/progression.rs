@@ -1,12 +1,12 @@
 //! SBS as a progression the primary lift runs (#192).
 //!
 //! **Only what the publication leaves out.** SBS states its chart, and the
-//! chart is SBS's: it is in code, as [`SbsChart::published`], and is not
+//! chart is SBS's: it is in code, as [`PublishedSbs::chart`], and is not
 //! authored (§ 14.1, amended 2026-10-27). It states no warm-up ramp and no rest,
 //! so those are authored here and kept as dated versions; a plan is generated
 //! from the version in force when it was planned.
 //!
-//! [`SbsChart::published`]: super::chart::SbsChart::published
+//! [`PublishedSbs::chart`]: super::programme::PublishedSbs::chart
 
 use crate::{
     measure::Duration,

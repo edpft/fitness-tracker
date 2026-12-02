@@ -13,7 +13,7 @@
 use domain::{
     measure::{Kg, RepCount},
     prescription::{
-        CompletedSet, SbsChart, SbsDay, SbsSession, achieved, advance, maximum_after,
+        CompletedSet, Pace, SbsChart, SbsDay, SbsSession, achieved, advance, maximum_after,
         parameters::Percentage,
         sbs::{InvalidSbs, WEEKS, training_max_share, working_load},
         target::Target,
@@ -28,7 +28,7 @@ const fn increment() -> Kg {
 /// SBS's published chart, which is the workbook's (#192: SBS owns it, and it
 /// is not authored).
 fn chart() -> Option<SbsChart> {
-    SbsChart::published().ok()
+    SbsChart::squat_2x_int().ok()
 }
 
 fn reps(count: u32) -> Option<RepCount> {
@@ -54,17 +54,15 @@ fn sets(recorded: &[(u64, u32)]) -> Option<Vec<CompletedSet>> {
 fn the_chart_is_what_the_workbook_states() {
     let chart = chart().expect("the shipped chart builds");
     let percentage = |week, session, sets: u32, count: u32, points: i32| {
-        let Ok(SbsDay::Percentage {
-            sets: s,
-            reps: r,
-            share,
-        }) = chart.day(week, session)
-        else {
+        let Ok(SbsDay::Percentage(lines)) = chart.day(week, session) else {
             panic!("week {week} should be a percentage day");
         };
-        assert_eq!(s.as_u32(), sets, "week {week} sets");
-        assert_eq!(r.as_u32(), count, "week {week} reps");
-        assert_eq!(share.as_basis_points(), points, "week {week} share");
+        assert_eq!(lines.count(), 1, "week {week} states one line");
+        let line = lines.first();
+        assert_eq!(line.sets.as_u32(), sets, "week {week} sets");
+        assert_eq!(line.reps.as_u32(), count, "week {week} reps");
+        assert_eq!(line.share.as_basis_points(), points, "week {week} share");
+        assert_eq!(line.pace, Pace::Rested, "week {week} pace");
     };
 
     percentage(1, SbsSession::First, 5, 5, 8_000);
@@ -274,7 +272,11 @@ fn a_cycle_climbs_off_its_own_repetition_maxima() {
     let chart = chart().expect("the shipped chart builds");
     let step = increment();
     let load_on = |week: u32, maximum: Kg| -> Kg {
-        let Ok(SbsDay::Percentage { share, .. }) = chart.day(week, SbsSession::First) else {
+        let Some(share) = chart
+            .day(week, SbsSession::First)
+            .ok()
+            .and_then(|day| day.heaviest())
+        else {
             panic!("week {week} day 1 is a percentage day");
         };
         working_load(maximum, share, step).expect("the load computes")
@@ -421,7 +423,11 @@ fn week_two_is_a_share_of_what_week_one_produced() {
         step,
     );
 
-    let Ok(SbsDay::Percentage { share, .. }) = chart.day(2, SbsSession::First) else {
+    let Some(share) = chart
+        .day(2, SbsSession::First)
+        .ok()
+        .and_then(|day| day.heaviest())
+    else {
         panic!("week 2 day 1 is a percentage day");
     };
     let load = working_load(maximum, share, step).expect("the load computes");
@@ -567,11 +573,62 @@ fn the_recovery_session_is_the_taper_before_the_test() {
         .expect("week 4 has a first session");
     assert_eq!(chart.recovery(), Some(taper));
     assert_eq!(
-        chart.recovery(),
-        Some(SbsDay::Percentage {
-            sets: reps(3).expect("three"),
-            reps: reps(3).expect("three"),
-            share: Percentage::from_basis_points(7_500).expect("75%"),
-        })
+        chart.recovery().map(|day| day.to_string()).as_deref(),
+        Some("3×3 @ 75%")
+    );
+}
+
+/// **DL 1x Int, line by line against the workbook's `DL 1x Int` tab** (#964):
+/// one session a week, the shares all of the maximum it opened on, and the
+/// last line of each of the first three weeks on the minute.
+#[test]
+fn dl_1x_int_is_what_the_workbook_states() {
+    let chart = SbsChart::dl_1x_int().expect("the shipped chart builds");
+    let weeks: Vec<(u32, SbsSession, String)> = chart
+        .days()
+        .map(|(week, session, day)| (week, session, day.to_string()))
+        .collect();
+    assert_eq!(
+        weeks,
+        [
+            (1, SbsSession::First, "4×5 @ 80%, 6×3 @ 60% EMOM".to_owned()),
+            (
+                2,
+                SbsSession::First,
+                "2×1 @ 90%, 3×3 @ 85%, 6×3 @ 65% EMOM".to_owned()
+            ),
+            (3, SbsSession::First, "6×3 @ 70% EMOM".to_owned()),
+            (4, SbsSession::First, "a test at 1".to_owned()),
+        ]
+    );
+    assert_eq!(chart.sessions(), 1);
+}
+
+/// **Nothing in DL 1x Int moves the maximum**: it has no repetition-maximum
+/// day, so a cycle's record leaves it where it opened.
+#[test]
+fn dl_1x_int_programmes_every_week_off_its_opening_maximum() {
+    let chart = SbsChart::dl_1x_int().expect("the shipped chart builds");
+    let opening = Kg::from_grams(180_000);
+    let maximum = maximum_after(
+        &chart,
+        opening,
+        &[
+            (1, sets(&[(150_000, 5)]).expect("the sets build")),
+            (2, sets(&[(165_000, 1)]).expect("the sets build")),
+        ],
+        increment(),
+    );
+    assert_eq!(maximum, opening);
+}
+
+/// **Its recovery session is week 3's**, the day whose heaviest share is
+/// smallest (#336).
+#[test]
+fn dl_1x_int_recovers_on_week_three() {
+    let chart = SbsChart::dl_1x_int().expect("the shipped chart builds");
+    assert_eq!(
+        chart.recovery().map(|day| day.to_string()).as_deref(),
+        Some("6×3 @ 70% EMOM")
     );
 }

@@ -115,6 +115,24 @@ impl GymMesocycle {
         }
     }
 
+    /// The chart its primary follows: the recorded programme's, where it is
+    /// one of SBS's. `None` for a progression derived here and for a test
+    /// nobody published.
+    ///
+    /// # Errors
+    ///
+    /// [`super::InvalidSbs::Unpublished`] for a programme this build does not
+    /// hold.
+    pub fn chart(&self) -> Result<Option<super::SbsChart>, super::InvalidSbs> {
+        let programme = match self {
+            Self::Progression(Progression::Provided { from, .. }) => Some(from.programme()),
+            Self::Test(test) => test.programme(),
+            Self::Recovery(recovery) => Some(recovery.programme()),
+            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_)) => None,
+        };
+        programme.map(super::PublishedSbs::chart_of).transpose()
+    }
+
     /// The same mesocycle with its fills as changed on a date (#454).
     #[must_use]
     pub fn changed_on(mut self, changes: &super::FillChanges, date: jiff::civil::Date) -> Self {

@@ -20,7 +20,7 @@ use domain::{
     measure::{Duration, RepCount},
     planner::{Relative, SessionRole},
     prescription::{
-        AccessoryScheme, FillChange, GymMesocycle, Progression, SbsChart, Section, SlotId,
+        AccessoryScheme, FillChange, GymMesocycle, Progression, PublishedSbs, Section, SlotId,
         StaticFill, Superset, Target, Workout,
         linear::{Position, PrimaryPattern, SlotContent},
     },
@@ -387,9 +387,11 @@ fn primary_forms(
         @match &shown.in_force.sbs {
             None => p { "None stored. `fitness init` stores the first." },
             Some((_, sbs)) => {
-                @match &SbsChart::published() {
-                    Ok(chart) => (progression::chart_table(chart)),
-                    Err(error) => p.failed { (error) },
+                @for published in PublishedSbs::ALL {
+                    @match published.chart() {
+                        Ok(chart) => (progression::chart_table(published.name(), &chart)),
+                        Err(error) => p.failed { (error) },
+                    }
                 }
                 @if let Some(said) = said("sbs") { p.reason { (said) } }
                 (progression::sbs_form(&typed("sbs").unwrap_or_else(|| progression::sbs_fields(sbs))))

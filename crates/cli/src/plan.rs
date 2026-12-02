@@ -43,7 +43,7 @@ use domain::{
     normalised::OperatorZone,
     plan::{Mesocycles, Plan, PlanName},
     planner::Discipline,
-    prescription::{PrimaryPattern, sbs},
+    prescription::{PrimaryPattern, PublishedSbs, sbs},
     provider::{ExternalProgramme, MesocycleProvider as _, ProgrammeName, Provider},
 };
 use jiff::civil::{Date, Weekday};
@@ -71,9 +71,9 @@ struct GymProvider {
 /// The gym providers this build holds.
 const GYM_PROVIDERS: [GymProvider; 1] = [GymProvider {
     label: "Stronger By Science, Squat 2x Int",
-    provider: "Stronger By Science",
-    programme: "Squat 2x Int",
-    pattern: PrimaryPattern::KneeDominant,
+    provider: PublishedSbs::PROVIDER,
+    programme: PublishedSbs::Squat2xInt.name(),
+    pattern: PublishedSbs::Squat2xInt.pattern(),
 }];
 
 /// One cycling mesocycle, named, with what it answers.
