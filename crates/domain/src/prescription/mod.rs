@@ -76,8 +76,8 @@ pub use recovery::Recovery;
 pub use repmax::rep_max;
 pub use rest::{rested, warmup_rested};
 pub use sbs::{
-    CompletedSet, InvalidSbs, Pace, PublishedSbs, Sbs, SbsChart, SbsDay, SbsLine, SbsProgramme,
-    SbsProgression, SbsRest, SbsSession, SbsWeek, achieved, advance, maximum_after,
+    CompletedSet, InvalidSbs, Pace, PublishedSbs, Raises, Sbs, SbsChart, SbsDay, SbsLine,
+    SbsProgramme, SbsProgression, SbsRest, SbsSession, SbsWeek, achieved, advance, maximum_after,
     training_max_share, working_load,
 };
 // `SessionRole` is deliberately not re-exported here. It moved to

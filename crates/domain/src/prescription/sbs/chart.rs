@@ -1,5 +1,5 @@
-//! Stronger By Science's published charts, transcribed: *Squat 2x Int* and *DL
-//! 1x Int*.
+//! Stronger By Science's published charts, transcribed: *Squat 2x Int*, *DL 1x
+//! Int* and *Squat 1x Int*.
 //!
 //! **A published chart, not a derivation** (decision 0024). Every other
 //! programme in this crate computes its loads: [`linear`](super::linear) from a
@@ -26,10 +26,22 @@
 //! week 2   2×1 @ 90%, 3×3 @ 85%, 6×3 @ 65% EMOM
 //! week 3   6×3 @ 70% EMOM
 //! week 4   1×1 @ 1RM
+//!
+//! Squat 1x Int
+//! week 1   AMRAP @ 75% (shoot for 10+), then 5×(AMRAP − 2)
+//! week 2   AMRAP @ 85%, then 5×(AMRAP − 2); 6+ raises the maximum 2.5kg, 8+ 5kg
+//! week 3   AMRAP @ 80% (shoot for 8+), then 5×(AMRAP − 2)
+//! week 4   1×1 @ 1RM, then 3×10 @ 70%
 //! ```
 //!
 //! **Nothing in *DL 1x Int* moves the maximum inside the cycle**: it has no
 //! repetition-maximum day, so every share is of the maximum it opened on.
+//!
+//! ***Squat 1x Int* moves it once, on week 2's AMRAP**, by a stated amount
+//! rather than through SBS's table: *"If you get 5 or less, keep your max the
+//! same next week. If you get 6-7, bump your max up 5 pounds for next week. If
+//! you get 8+, bump your max up 10 pounds."* Five and ten pounds are 2.5kg and
+//! 5kg here, the nearest kilogram steps.
 //!
 //! **The operator runs the front squat on both days.** The published routine
 //! puts a back squat on day 1 and a front squat on day 2; which lift a
@@ -125,8 +137,62 @@ pub enum SbsDay {
         /// What each back-off is taken for — a range in the chart.
         back_off_reps: Target<RepCount>,
     },
-    /// The test that closes the cycle and anchors the next.
-    Test { reps: RepCount },
+    /// As many repetitions as possible at a share of the maximum, then
+    /// `back_off_sets` at the same load, each `short_by` fewer than it reached.
+    ///
+    /// **The load is stated and the count discovered**, the other way round
+    /// from [`Self::RepMax`].
+    Amrap {
+        share: Percentage,
+        /// What SBS tell the operator to shoot for, where they say.
+        shoot_for: Option<RepCount>,
+        back_off_sets: RepCount,
+        short_by: RepCount,
+        /// What the AMRAP set moves the maximum by, if anything.
+        raises: Raises,
+    },
+    /// The test that closes the cycle and anchors the next, and any lines
+    /// that follow it.
+    ///
+    /// **Those lines are shares of the maximum the test was aimed at**, not of
+    /// the one it finds: *Squat 1x Int*'s `3×10 @ 70%` is `FLOOR(W3 MAX ×
+    /// 0.7)` in the workbook.
+    Test { reps: RepCount, then: Vec<SbsLine> },
+}
+
+/// What an AMRAP set moves the maximum by, by how many repetitions it reached.
+///
+/// Each raise is the least count that earns it and what it adds; the highest
+/// one reached applies, and a count below all of them holds the maximum.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Raises(Vec<(RepCount, Kg)>);
+
+impl Raises {
+    /// None: the maximum holds, whatever the set reaches.
+    pub const NONE: Self = Self(Vec::new());
+
+    /// From pairs of the least count and what it adds, in any order.
+    #[must_use]
+    pub fn new(mut raises: Vec<(RepCount, Kg)>) -> Self {
+        raises.sort_by_key(|(at_least, _)| *at_least);
+        Self(raises)
+    }
+
+    /// Whether any count moves the maximum.
+    #[must_use]
+    pub const fn moves(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// What a set of `reps` adds to the maximum: nothing below every raise.
+    #[must_use]
+    pub fn for_reps(&self, reps: RepCount) -> Kg {
+        self.0
+            .iter()
+            .rev()
+            .find(|(at_least, _)| reps >= *at_least)
+            .map_or(Kg::NONE, |(_, by)| *by)
+    }
 }
 
 impl SbsDay {
@@ -134,13 +200,24 @@ impl SbsDay {
     #[must_use]
     pub const fn sets_the_maximum(&self) -> Option<RepCount> {
         match self {
-            Self::RepMax { reps, .. } | Self::Test { reps } => Some(*reps),
-            Self::Percentage(_) => None,
+            Self::RepMax { reps, .. } | Self::Test { reps, .. } => Some(*reps),
+            Self::Percentage(_) | Self::Amrap { .. } => None,
         }
     }
 
-    /// The heaviest share a percentage day states. `None` for a day that
-    /// states no share, because it works up to a maximum.
+    /// Whether what this day performs moves the maximum: a repetition
+    /// maximum, the test, or an AMRAP with raises.
+    #[must_use]
+    pub const fn moves_the_maximum(&self) -> bool {
+        match self {
+            Self::RepMax { .. } | Self::Test { .. } => true,
+            Self::Amrap { raises, .. } => raises.moves(),
+            Self::Percentage(_) => false,
+        }
+    }
+
+    /// The heaviest share the day states. `None` for a day that states no
+    /// share, because it works up to a maximum.
     #[must_use]
     pub fn heaviest(&self) -> Option<Percentage> {
         match self {
@@ -148,6 +225,7 @@ impl SbsDay {
                 .iter()
                 .map(|line| line.share)
                 .max_by_key(|share| share.as_basis_points()),
+            Self::Amrap { share, .. } => Some(*share),
             Self::RepMax { .. } | Self::Test { .. } => None,
         }
     }
@@ -165,7 +243,26 @@ impl fmt::Display for SbsDay {
                 back_off_sets,
                 back_off_reps,
             } => write!(f, "{reps}RM, then {back_off_sets}×{back_off_reps}"),
-            Self::Test { reps } => write!(f, "a test at {reps}"),
+            Self::Amrap {
+                share,
+                shoot_for,
+                back_off_sets,
+                short_by,
+                raises: _,
+            } => {
+                write!(f, "AMRAP @ {share}")?;
+                if let Some(shoot_for) = shoot_for {
+                    write!(f, " (shoot for {shoot_for}+)")?;
+                }
+                write!(f, ", then {back_off_sets}×(AMRAP − {short_by})")
+            }
+            Self::Test { reps, then } => {
+                write!(f, "a test at {reps}")?;
+                for line in then {
+                    write!(f, ", then {line}")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -368,7 +465,10 @@ impl SbsChart {
             week(day(rested(3, 1, 9000)), rep_max(3, 3, 1, 2))?,
             week(
                 day(rested(3, 3, 7500)),
-                Ok(SbsDay::Test { reps: count(1)? }),
+                Ok(SbsDay::Test {
+                    reps: count(1)?,
+                    then: Vec::new(),
+                }),
             )?,
         ])
     }
@@ -404,7 +504,58 @@ impl SbsChart {
                 vec![rested(3, 3, 8500), every_minute(6, 3, 6500)],
             )?,
             day(every_minute(6, 3, 7000), Vec::new())?,
-            SbsWeek::new(NonEmpty::of(SbsDay::Test { reps: count(1)? }, Vec::new())),
+            SbsWeek::new(NonEmpty::of(
+                SbsDay::Test {
+                    reps: count(1)?,
+                    then: Vec::new(),
+                },
+                Vec::new(),
+            )),
+        ])
+    }
+
+    /// Stronger By Science's one-day intermediate squat chart, run on the leg
+    /// press (#972).
+    ///
+    /// Transcribed from the `Squat 1x Int` tab of the operator's copy of SBS's
+    /// *28 Training Programs* workbook, read 2026-12-02. The tab names week 4's
+    /// lift "Bench Press", read as a slip: every other week is the squat. Its
+    /// accessories are dropped, as on *DL 1x Int*.
+    ///
+    /// The operator, 2026-12-02, on running it on the leg press: *"programming
+    /// leg press instead of a conventional squat"*. Which lift it trains is the
+    /// mesocycle's business, so nothing here names one.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSbs::Unbuildable`] if a value written here does not build, which
+    /// a test pins against.
+    pub fn squat_1x_int() -> Result<Self, InvalidSbs> {
+        let one = |day: SbsDay| SbsWeek::new(NonEmpty::of(day, Vec::new()));
+        let amrap = |points: i32, shoot_for: Option<u32>, raises: Raises| {
+            Ok::<_, InvalidSbs>(one(SbsDay::Amrap {
+                share: share(points)?,
+                shoot_for: shoot_for.map(count).transpose()?,
+                back_off_sets: count(5)?,
+                short_by: count(2)?,
+                raises,
+            }))
+        };
+        Self::new([
+            amrap(7500, Some(10), Raises::NONE)?,
+            amrap(
+                8500,
+                None,
+                Raises::new(vec![
+                    (count(6)?, Kg::from_grams(2_500)),
+                    (count(8)?, Kg::from_grams(5_000)),
+                ]),
+            )?,
+            amrap(8000, Some(8), Raises::NONE)?,
+            one(SbsDay::Test {
+                reps: count(1)?,
+                then: vec![rested(3, 10, 7000)?],
+            }),
         ])
     }
 
@@ -437,25 +588,55 @@ impl SbsChart {
     /// because that's the easiest session in the programme."* **Easiest is
     /// derived rather than named**, so a chart whose values change keeps
     /// answering: the day whose heaviest share is smallest, and of two at the
-    /// same share the one with fewer repetitions in all. A repetition-maximum
-    /// day or the test is never easiest, since each works up to a maximum. On
-    /// *Squat 2x Int* it is week 4's first, `3×3 @ 75%`, and on *DL 1x Int*
-    /// week 3's `6×3 @ 70%` on the minute.
+    /// same share the one with fewer repetitions in all.
     ///
-    /// `None` only for a chart with no percentage day at all.
+    /// **A day taken to a maximum is never easiest**: a repetition maximum, an
+    /// AMRAP or a test. The lines that follow a test are not taken to one, so
+    /// they stand as a day of their own; the operator, 2026-12-02, on *Squat 1x
+    /// Int*: *"recovery is the 3×10 @ 70%"*. On *Squat 2x Int* it is week 4's
+    /// first, `3×3 @ 75%`, and on *DL 1x Int* week 3's `6×3 @ 70%` on the
+    /// minute.
+    ///
+    /// `None` only for a chart with no line short of a maximum at all.
     #[must_use]
     pub fn recovery(&self) -> Option<SbsDay> {
         self.days()
-            .filter_map(|(_, _, day)| match &day {
-                SbsDay::Percentage(lines) => Some((
-                    day.heaviest()?.as_basis_points(),
-                    lines.iter().map(SbsLine::volume).sum::<u32>(),
-                    day,
-                )),
-                SbsDay::RepMax { .. } | SbsDay::Test { .. } => None,
+            .filter_map(|(_, _, day)| match day {
+                SbsDay::Percentage(lines) => Some(lines),
+                SbsDay::Test { then, .. } => {
+                    let mut then = then.into_iter();
+                    Some(NonEmpty::of(then.next()?, then.collect()))
+                }
+                SbsDay::RepMax { .. } | SbsDay::Amrap { .. } => None,
+            })
+            .filter_map(|lines| {
+                let heaviest = lines
+                    .iter()
+                    .map(|line| line.share.as_basis_points())
+                    .max()?;
+                let volume = lines.iter().map(SbsLine::volume).sum::<u32>();
+                Some((heaviest, volume, SbsDay::Percentage(lines)))
             })
             .min_by_key(|(share, volume, _)| (*share, *volume))
             .map(|(_, _, day)| day)
+    }
+
+    /// The day of a week that moves the maximum, if one does.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSbs::NoSuchWeek`] outside weeks one to four.
+    pub fn moving(&self, week: u32) -> Result<Option<SbsDay>, InvalidSbs> {
+        let index = usize::try_from(week.checked_sub(1).ok_or(InvalidSbs::NoSuchWeek { week })?)
+            .map_err(|_| InvalidSbs::NoSuchWeek { week })?;
+        Ok(self
+            .weeks
+            .get(index)
+            .ok_or(InvalidSbs::NoSuchWeek { week })?
+            .days()
+            .map(|(_, day)| day)
+            .find(|day| day.moves_the_maximum())
+            .cloned())
     }
 
     /// The week the chart tests in: the one holding its test day, which
@@ -488,11 +669,15 @@ fn count(reps: u32) -> Result<RepCount, InvalidSbs> {
     RepCount::new(reps).map_err(|error| unbuildable(&error))
 }
 
+fn share(points: i32) -> Result<Percentage, InvalidSbs> {
+    Percentage::from_basis_points(points).map_err(|error| unbuildable(&error))
+}
+
 fn line(sets: u32, reps: u32, points: i32, pace: Pace) -> Result<SbsLine, InvalidSbs> {
     Ok(SbsLine {
         sets: count(sets)?,
         reps: count(reps)?,
-        share: Percentage::from_basis_points(points).map_err(|error| unbuildable(&error))?,
+        share: share(points)?,
         pace,
     })
 }
@@ -641,14 +826,11 @@ pub fn working_load(maximum: Kg, share: Percentage, increment: Kg) -> Option<Kg>
 /// nothing in SBS's table says by how much: inventing a discount here would be
 /// this crate's arithmetic wearing the chart's authority.
 ///
-/// Also `None` for a week the chart does not name, and for one whose second
-/// session measures nothing.
+/// Also `None` for a week the chart does not name, and for one with no
+/// repetition maximum or test in it.
 #[must_use]
 pub fn achieved(chart: &SbsChart, week: u32, sets: &[CompletedSet]) -> Option<Kg> {
-    let wanted = chart
-        .day(week, SbsSession::Second)
-        .ok()?
-        .sets_the_maximum()?;
+    let wanted = chart.moving(week).ok()??.sets_the_maximum()?;
     sets.iter()
         .filter(|set| set.reps.as_u32() >= wanted.as_u32())
         .map(|set| set.load)
@@ -689,9 +871,19 @@ pub fn maximum_after(
 ) -> Kg {
     let mut maximum = opening;
     for (week, sets) in performed {
-        let Ok(day) = chart.day(*week, SbsSession::Second) else {
+        let Ok(Some(day)) = chart.moving(*week) else {
             continue;
         };
+        if let SbsDay::Amrap { share, raises, .. } = &day {
+            if let Some(reached) = amrap_reached(maximum, *share, increment, sets) {
+                maximum = Kg::from_grams(
+                    maximum
+                        .as_grams()
+                        .saturating_add(raises.for_reps(reached).as_grams()),
+                );
+            }
+            continue;
+        }
         let Some(reps) = day.sets_the_maximum() else {
             continue;
         };
@@ -703,4 +895,23 @@ pub fn maximum_after(
         }
     }
     maximum
+}
+
+/// How many repetitions an AMRAP reached: the most any completed set took at
+/// the load the day called for or heavier.
+///
+/// **At the load or heavier**, because the AMRAP is the first set at it and
+/// the ones after it are short of it by design. `None` where no set was at
+/// the load, and the maximum holds.
+fn amrap_reached(
+    maximum: Kg,
+    share: Percentage,
+    increment: Kg,
+    sets: &[CompletedSet],
+) -> Option<RepCount> {
+    let load = working_load(maximum, share, increment)?;
+    sets.iter()
+        .filter(|set| set.load >= load)
+        .map(|set| set.reps)
+        .max()
 }

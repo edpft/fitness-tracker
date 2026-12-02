@@ -38,6 +38,7 @@ pub const fn for_primary(pattern: PrimaryPattern) -> &'static [&'static str] {
             "back-squat-barbell",
             "front-squat-barbell",
             "bulgarian-split-squat-barbell",
+            "leg-press-machine",
         ],
         PrimaryPattern::HipDominant => &["deadlift-barbell", "romanian-deadlift-barbell"],
     }

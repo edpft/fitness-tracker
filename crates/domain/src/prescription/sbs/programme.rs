@@ -23,10 +23,12 @@ pub enum PublishedSbs {
     Squat2xInt,
     /// The one-day intermediate deadlift programme (#964).
     Dl1xInt,
+    /// The one-day intermediate squat programme, run on the leg press (#972).
+    Squat1xInt,
 }
 
 impl PublishedSbs {
-    pub const ALL: [Self; 2] = [Self::Squat2xInt, Self::Dl1xInt];
+    pub const ALL: [Self; 3] = [Self::Squat2xInt, Self::Dl1xInt, Self::Squat1xInt];
 
     /// Who publishes them.
     pub const PROVIDER: &'static str = "Stronger By Science";
@@ -37,6 +39,7 @@ impl PublishedSbs {
         match self {
             Self::Squat2xInt => "Squat 2x Int",
             Self::Dl1xInt => "DL 1x Int",
+            Self::Squat1xInt => "Squat 1x Int",
         }
     }
 
@@ -45,7 +48,7 @@ impl PublishedSbs {
     #[must_use]
     pub const fn pattern(self) -> PrimaryPattern {
         match self {
-            Self::Squat2xInt => PrimaryPattern::KneeDominant,
+            Self::Squat2xInt | Self::Squat1xInt => PrimaryPattern::KneeDominant,
             Self::Dl1xInt => PrimaryPattern::HipDominant,
         }
     }
@@ -59,6 +62,7 @@ impl PublishedSbs {
         match self {
             Self::Squat2xInt => SbsChart::squat_2x_int(),
             Self::Dl1xInt => SbsChart::dl_1x_int(),
+            Self::Squat1xInt => SbsChart::squat_1x_int(),
         }
     }
 

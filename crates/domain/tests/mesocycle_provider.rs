@@ -227,6 +227,33 @@ fn dl_one_times_int_is_found_by_its_name_and_tests_in_week_four() {
     assert!(dl.test_week(2).is_none(), "one session a week, not two");
 }
 
+/// **Squat 1x Int is found by its name** (#972), tests in week 4 with its
+/// 3×10 after the test, and recovers on that 3×10 alone.
+#[test]
+fn squat_one_times_int_tests_in_week_four_and_recovers_on_its_three_by_ten() {
+    let squat = SbsProgramme::of(
+        programme("Stronger By Science", "Squat 1x Int").expect("the name is valid"),
+    )
+    .expect("this build holds Squat 1x Int");
+    let week = squat.test_week(1).expect("Squat 1x Int gives a test week");
+    assert_eq!(
+        week.day(SbsSession::First)
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("a test at 1, then 3×10 @ 70%")
+    );
+    let recovery = squat
+        .recovery_week(1)
+        .expect("Squat 1x Int gives a recovery week");
+    assert_eq!(
+        recovery
+            .day(SbsSession::First)
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("3×10 @ 70%")
+    );
+}
+
 /// **A programme this build does not hold is refused by name**, rather than
 /// prescribed off another programme's chart.
 #[test]

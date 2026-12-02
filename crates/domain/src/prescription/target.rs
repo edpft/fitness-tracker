@@ -138,13 +138,22 @@ pub enum Prescribed<M: Spans> {
         effort: Rir,
         predicted: Option<Target<M>>,
     },
+    /// Load pinned, and the measure the day's AMRAP set reached less
+    /// `short_by`. SBS's `AMRAP − 2`: *"Subtract 2 reps from AMAP set (so if
+    /// you did 11, you're doing sets of 9)"*.
+    ///
+    /// **Neither a measure nor a prediction**, because the count is set in the
+    /// room by a set that has not happened when the prescription is issued.
+    ShortOfAmrap { load: Load, short_by: M },
 }
 
 impl<M: Spans> Prescribed<M> {
     /// The load, which every prescription pins.
     pub const fn load(&self) -> Load {
         match self {
-            Self::Fixed { load, .. } | Self::ToEffort { load, .. } => *load,
+            Self::Fixed { load, .. }
+            | Self::ToEffort { load, .. }
+            | Self::ShortOfAmrap { load, .. } => *load,
         }
     }
 
@@ -153,7 +162,7 @@ impl<M: Spans> Prescribed<M> {
     pub const fn measure(&self) -> Option<&Target<M>> {
         match self {
             Self::Fixed { measure, .. } => Some(measure),
-            Self::ToEffort { .. } => None,
+            Self::ToEffort { .. } | Self::ShortOfAmrap { .. } => None,
         }
     }
 
@@ -161,6 +170,7 @@ impl<M: Spans> Prescribed<M> {
         match self {
             Self::Fixed { effort, .. } => *effort,
             Self::ToEffort { effort, .. } => Some(*effort),
+            Self::ShortOfAmrap { .. } => None,
         }
     }
 
@@ -169,6 +179,7 @@ impl<M: Spans> Prescribed<M> {
         match self {
             Self::Fixed { .. } => "fixed",
             Self::ToEffort { .. } => "to_effort",
+            Self::ShortOfAmrap { .. } => "short_of_amrap",
         }
     }
 }
@@ -250,6 +261,9 @@ impl<M: Spans + fmt::Display> fmt::Display for PrescribedSet<M> {
                     None => f.write_str("as many as")?,
                 }
                 write!(f, ", {effort} in reserve")?;
+            }
+            Prescribed::ShortOfAmrap { load, short_by } => {
+                write!(f, "{load} × AMRAP − {short_by}")?;
             }
         }
         if self.warmup {

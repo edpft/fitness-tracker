@@ -256,9 +256,14 @@ where
 {
     let (kind, grams) = load_for_storage(set.prescription.load())?;
     let (load_kind, load_grams) = (Some(kind), Some(grams));
-    let target = match set.prescription.measure() {
-        Some(measure) => Some(target_of(*measure)?),
-        None => None,
+    // A set short of an AMRAP states no measure, and its target columns hold
+    // how far short instead: the variant decides what they mean.
+    let target = match (set.prescription, set.prescription.measure()) {
+        (Prescribed::ShortOfAmrap { short_by, .. }, _) => {
+            Some(target_of(Target::Exactly(short_by))?)
+        }
+        (_, Some(measure)) => Some(target_of(*measure)?),
+        (_, None) => None,
     };
     let rest = match set.rest_after {
         Some(rest) => Some(rest_bounds(rest)?),
@@ -954,6 +959,12 @@ fn rebuild<M: Spans>(
                 predicted: target,
             }
         }
+        "short_of_amrap" => {
+            let (Some(load), Some(Target::Exactly(short_by))) = (load, target) else {
+                return Err(corrupt(&"a set short of an AMRAP with no load or no count"));
+            };
+            Prescribed::ShortOfAmrap { load, short_by }
+        }
         other => return Err(corrupt(&format!("{other:?} is not a prescription variant"))),
     };
 
@@ -1012,5 +1023,55 @@ impl application::NotRaw for SqlitePrescribedWorkoutStore {}
 impl application::Authors for SqlitePrescribedWorkoutStore {
     fn authors() -> std::collections::BTreeSet<application::Node> {
         [application::Node::PRESCRIPTIONS].into()
+    }
+}
+
+#[cfg(test)]
+mod set_tests {
+    use domain::{
+        gym::Load,
+        measure::{Kg, RepCount},
+        prescription::{Prescribed, PrescribedSet},
+    };
+
+    use super::{SetRow, rebuild, reps_target, set_columns, span};
+
+    /// **A set short of an AMRAP keeps how far short through the store**
+    /// (#972): its count lives in the target columns, and the variant says
+    /// that is what they mean.
+    #[test]
+    fn a_set_short_of_an_amrap_survives_the_store() {
+        let set = PrescribedSet {
+            prescription: Prescribed::ShortOfAmrap {
+                load: Load::Absolute(Kg::from_grams(150_000)),
+                short_by: RepCount::new(2).expect("two is a repetition count"),
+            },
+            rest_after: None,
+            warmup: false,
+        };
+        let columns = set_columns(&set, |target| Ok(reps_target(target))).expect("it flattens");
+        let target = columns.target.as_ref().expect("the count is in the target");
+        let row = SetRow {
+            variant: columns.variant.to_owned(),
+            load_kind: columns.load_kind.map(str::to_owned),
+            load_grams: columns.load_grams,
+            target_low: Some(target.low),
+            target_high: target.high,
+            effort: columns.effort.clone(),
+            rest_low_seconds: None,
+            rest_high_seconds: None,
+            warmup: columns.warmup,
+        };
+        let rebuilt = rebuild(&row, |low, high| {
+            span(low, high, |value| {
+                u32::try_from(value)
+                    .ok()
+                    .and_then(|count| RepCount::new(count).ok())
+                    .ok_or_else(|| super::corrupt(&"not a count"))
+            })
+        })
+        .expect("it reads back");
+        assert_eq!(rebuilt, set);
+        assert_eq!(columns.variant, "short_of_amrap");
     }
 }

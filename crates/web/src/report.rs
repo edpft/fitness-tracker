@@ -422,6 +422,7 @@ fn set_line<M: Spans + std::fmt::Display>(set: &PrescribedSet<M>) -> String {
             ..
         } => format!("as many as ({predicted})"),
         Set::ToEffort { .. } => "as many as".to_owned(),
+        Set::ShortOfAmrap { short_by, .. } => format!("AMRAP − {short_by}"),
     };
     let loaded = match weight(set.prescription.load()) {
         Some(weight) => format!("{asked} @ {weight}"),
