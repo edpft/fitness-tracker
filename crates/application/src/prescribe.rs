@@ -3706,12 +3706,16 @@ mod ramp_tests {
         let short = || vec!["150 kg × AMRAP − 2".to_owned(); 5];
         assert_eq!(
             working(1, 200_000),
-            [vec!["150 kg × ~10, 0 in reserve".to_owned()], short()].concat()
+            [
+                vec!["150 kg × AMRAP (~10), 0 in reserve".to_owned()],
+                short()
+            ]
+            .concat()
         );
         assert_eq!(
             working(2, 200_000),
             [
-                vec!["170 kg × as many as, 0 in reserve".to_owned()],
+                vec!["170 kg × AMRAP, 0 in reserve".to_owned()],
                 vec!["170 kg × AMRAP − 2".to_owned(); 5]
             ]
             .concat()
@@ -3719,7 +3723,7 @@ mod ramp_tests {
         assert_eq!(
             working(3, 202_500),
             [
-                vec!["160 kg × ~8, 0 in reserve".to_owned()],
+                vec!["160 kg × AMRAP (~8), 0 in reserve".to_owned()],
                 vec!["160 kg × AMRAP − 2".to_owned(); 5]
             ]
             .concat()

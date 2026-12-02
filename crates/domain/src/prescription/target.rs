@@ -255,10 +255,9 @@ impl<M: Spans + fmt::Display> fmt::Display for PrescribedSet<M> {
                 effort,
                 predicted,
             } => {
-                write!(f, "{load} × ")?;
-                match predicted {
-                    Some(measure) => write!(f, "~{measure}")?,
-                    None => f.write_str("as many as")?,
+                write!(f, "{load} × AMRAP")?;
+                if let Some(measure) = predicted {
+                    write!(f, " (~{measure})")?;
                 }
                 write!(f, ", {effort} in reserve")?;
             }

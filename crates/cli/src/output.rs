@@ -1644,7 +1644,7 @@ fn set_line<M: std::fmt::Display + domain::measure::Spans>(
             |effort| format!("{measure} @ {}, {effort} in reserve", weight(*load)),
         ),
         Prescribed::ToEffort { load, effort, .. } => {
-            format!("as many as @ {}, {effort} in reserve", weight(*load))
+            format!("AMRAP @ {}, {effort} in reserve", weight(*load))
         }
         Prescribed::ShortOfAmrap { load, short_by } => {
             format!("AMRAP − {short_by} @ {}", weight(*load))

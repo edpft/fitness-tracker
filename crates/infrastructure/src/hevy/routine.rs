@@ -370,8 +370,8 @@ fn annotate<M: std::fmt::Display + Spans>(prescription: &Prescribed<M>) -> Optio
         Prescribed::ToEffort {
             effort, predicted, ..
         } => Some(predicted.as_ref().map_or_else(
-            || format!("as many as, {} in reserve", Rir::as_str(*effort)),
-            |measure| format!("~{measure}, {} in reserve", Rir::as_str(*effort)),
+            || format!("AMRAP, {} in reserve", Rir::as_str(*effort)),
+            |measure| format!("AMRAP (~{measure}), {} in reserve", Rir::as_str(*effort)),
         )),
         Prescribed::ShortOfAmrap { short_by, .. } => Some(format!("AMRAP − {short_by}")),
     }
@@ -511,7 +511,7 @@ mod tests {
                 effort: Rir::Zero,
                 predicted: Some(Target::Exactly(ten)),
             }),
-            Some((None, false, Some("~10, 0 in reserve".to_owned())))
+            Some((None, false, Some("AMRAP (~10), 0 in reserve".to_owned())))
         );
         assert_eq!(
             crossed(Prescribed::ShortOfAmrap {
