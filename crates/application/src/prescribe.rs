@@ -24,10 +24,10 @@ use domain::{
     prescription::{
         Anchor, AnchorProvenance, Attempts, BlockPeriodisation, BlockWeek, ByIntensity,
         DeliveryReference, DerivedFrom, GatingTopSet, GymMesocycle, Ladder, Linear, LoadSteps,
-        Opening, Position, PrescribedExercise, PrescribedItem, PrescribedSet, PrescribedSuperset,
-        PrescribedWorkout, PrescriptionState, Progress, Progression, Sbs, SbsChart, SbsDay,
-        SbsSession, Scales, Section, SlotId, Superset, SupersetMember, Target, Test, WarmupStep,
-        WeekKind, WeekPlan, Workout, WorkoutShape, anchor,
+        Opening, Pace, Position, PrescribedExercise, PrescribedItem, PrescribedSet,
+        PrescribedSuperset, PrescribedWorkout, PrescriptionState, Progress, Progression, Sbs,
+        SbsChart, SbsDay, SbsLine, SbsSession, Scales, Section, SlotId, Superset, SupersetMember,
+        Target, Test, WarmupStep, WeekKind, WeekPlan, Workout, WorkoutShape, anchor,
         linear::SlotContent,
         progress_after, rep_max, rested,
         sbs::chart::{
@@ -259,10 +259,10 @@ where
         let (ordinal, plan, mesocycle) = (found.ordinal, found.plan, found.mesocycle);
         let with = planned_with(&self.ports.parameters, found.planned_at).await?;
         let scales = self.ports.parameters.scales_on(on).await?;
-        let chart = SbsChart::published()?;
+        let chart = mesocycle.chart()?;
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: chart.as_ref(),
             scales: &scales,
             ladders: &NO_LADDERS,
             loaded: &NO_LOADS,
@@ -557,10 +557,10 @@ where
             .iter()
             .filter_map(|slot| Some((*slot, changes.loaded_by(*slot, role, date)?)))
             .collect();
-        let chart = SbsChart::published()?;
+        let chart = mesocycle.chart()?;
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: chart.as_ref(),
             scales: &scales,
             ladders: &ladders,
             loaded: &loaded,
@@ -1052,7 +1052,9 @@ where
             performed.push((charted, completed_sets_of(performance)));
         }
 
-        maximum = sbs_maximum_after(consulted.chart, maximum, &performed, increment);
+        if let Some(chart) = consulted.chart {
+            maximum = sbs_maximum_after(chart, maximum, &performed, increment);
+        }
         Ok(maximum)
     }
 
@@ -1419,8 +1421,10 @@ fn abandoned_at_the_top_set(performance: &Performance) -> bool {
 struct Consulted<'a> {
     /// The versions the plan was made with (#192).
     planned_with: &'a PlannedWith,
-    /// SBS's chart, which is SBS's rather than authored (§ 14.1).
-    chart: &'a SbsChart,
+    /// The chart of the programme the mesocycle follows, which is its
+    /// publisher's rather than authored (§ 14.1). `None` for a progression
+    /// derived here.
+    chart: Option<&'a SbsChart>,
     /// The load scales true on the session's date (#450).
     scales: &'a Scales,
     /// The bands that assist each slot a change says is band-assisted, as
@@ -1688,14 +1692,17 @@ fn primary_slot_item(
                 .published_week(week)
                 .and_then(|at| domain::prescription::WeekIndex::new(at).ok())
                 .map_or(week, WeekKind::Climbing);
-            sbs_load(consulted.chart, role, charted, steps, maximum)
+            consulted
+                .chart
+                .ok_or(UnderivableReason::NoLadder)
+                .and_then(|chart| sbs_load(chart, role, charted, steps, maximum))
         }
         GymMesocycle::Test(test) => test_load(test, consulted, role, inheritance, steps),
         // **Both sessions are the chart's recovery session**, whichever role
         // the slot rides (#336).
         GymMesocycle::Recovery(_) => consulted
             .chart
-            .recovery()
+            .and_then(SbsChart::recovery)
             .ok_or(UnderivableReason::NoLadder)
             .and_then(|day| {
                 maximum
@@ -1923,7 +1930,19 @@ fn chart_load(
     let increment = steps.step_at(maximum);
 
     match day {
-        SbsDay::Percentage { sets, reps, share } => {
+        SbsDay::Percentage(lines) => {
+            let SbsLine {
+                sets,
+                reps,
+                share,
+                pace: Pace::Rested,
+            } = *lines.first()
+            else {
+                return Err(UnderivableReason::SeveralLines);
+            };
+            if lines.count() > 1 {
+                return Err(UnderivableReason::SeveralLines);
+            }
             let Some(load) = working_load(maximum, share, increment) else {
                 return Err(UnderivableReason::NoLadder);
             };
@@ -2062,7 +2081,10 @@ fn test_load(
         });
     }
 
-    if let Some(day) = provided_other_session(test, consulted.chart) {
+    if let Some(day) = consulted
+        .chart
+        .and_then(|chart| provided_other_session(test, chart))
+    {
         // The same refusal the attempt itself makes, and for the same reason:
         // both days of the week are shares of the target, so a week with no
         // target has no light session either.
@@ -2100,7 +2122,7 @@ fn test_load(
 /// other one.
 fn provided_other_session(test: &Test, chart: &SbsChart) -> Option<SbsDay> {
     test.programme()?;
-    Some(chart.test_week()?.first)
+    chart.test_week()?.day(SbsSession::First).cloned()
 }
 
 /// Several slots issued as one item, as the template groups them.
@@ -2921,10 +2943,10 @@ mod progression_tests {
     fn a_top_set_and_back_offs_re_issue_the_top_set() {
         let with = super::shipped().expect("the seed builds");
         let scales = seed::scales().expect("the seed builds");
-        let chart = domain::prescription::SbsChart::published().expect("the chart builds");
+        let chart = domain::prescription::SbsChart::squat_2x_int().expect("the chart builds");
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: Some(&chart),
             scales: &scales,
             ladders: &super::NO_LADDERS,
             loaded: &super::NO_LOADS,
@@ -2962,10 +2984,10 @@ mod progression_tests {
     fn three_sets_at_the_top_of_the_range_step_up() {
         let with = super::shipped().expect("the seed builds");
         let scales = seed::scales().expect("the seed builds");
-        let chart = domain::prescription::SbsChart::published().expect("the chart builds");
+        let chart = domain::prescription::SbsChart::squat_2x_int().expect("the chart builds");
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: Some(&chart),
             scales: &scales,
             ladders: &super::NO_LADDERS,
             loaded: &super::NO_LOADS,
@@ -3003,10 +3025,10 @@ mod progression_tests {
     fn a_more_assisted_set_does_not_count_toward_the_step() {
         let with = super::shipped().expect("the seed builds");
         let scales = seed::scales().expect("the seed builds");
-        let chart = domain::prescription::SbsChart::published().expect("the chart builds");
+        let chart = domain::prescription::SbsChart::squat_2x_int().expect("the chart builds");
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: Some(&chart),
             scales: &scales,
             ladders: &super::NO_LADDERS,
             loaded: &super::NO_LOADS,
@@ -3047,10 +3069,10 @@ mod progression_tests {
     fn an_assisted_session_re_issues_its_least_assisted_set() {
         let with = super::shipped().expect("the seed builds");
         let scales = seed::scales().expect("the seed builds");
-        let chart = domain::prescription::SbsChart::published().expect("the chart builds");
+        let chart = domain::prescription::SbsChart::squat_2x_int().expect("the chart builds");
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: Some(&chart),
             scales: &scales,
             ladders: &super::NO_LADDERS,
             loaded: &super::NO_LOADS,
@@ -3087,10 +3109,10 @@ mod progression_tests {
     fn a_session_that_fell_short_re_issues_its_top_set() {
         let with = super::shipped().expect("the seed builds");
         let scales = seed::scales().expect("the seed builds");
-        let chart = domain::prescription::SbsChart::published().expect("the chart builds");
+        let chart = domain::prescription::SbsChart::squat_2x_int().expect("the chart builds");
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: Some(&chart),
             scales: &scales,
             ladders: &super::NO_LADDERS,
             loaded: &super::NO_LOADS,
@@ -3144,10 +3166,10 @@ mod progression_tests {
         )]);
         let dead_bug = Exercise::Reps(RepsExercise::DeadBug);
 
-        let chart = domain::prescription::SbsChart::published().expect("the chart builds");
+        let chart = domain::prescription::SbsChart::squat_2x_int().expect("the chart builds");
         let unstated = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: Some(&chart),
             scales: &scales,
             ladders: &super::NO_LADDERS,
             loaded: &super::NO_LOADS,
@@ -3406,10 +3428,10 @@ mod ramp_tests {
     fn reps_of(plan: PrimaryLoad) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
         let with = super::shipped()?;
         let scales = seed::scales()?;
-        let chart = domain::prescription::SbsChart::published()?;
+        let chart = domain::prescription::SbsChart::squat_2x_int()?;
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: Some(&chart),
             scales: &scales,
             ladders: &super::NO_LADDERS,
             loaded: &super::NO_LOADS,
@@ -3470,10 +3492,10 @@ mod ramp_tests {
         };
         let with = super::shipped().expect("the seed builds");
         let scales = seed::scales().expect("the seed builds");
-        let chart = domain::prescription::SbsChart::published().expect("the chart builds");
+        let chart = domain::prescription::SbsChart::squat_2x_int().expect("the chart builds");
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: Some(&chart),
             scales: &scales,
             ladders: &super::NO_LADDERS,
             loaded: &super::NO_LOADS,
@@ -3527,10 +3549,10 @@ mod ramp_tests {
         with.linear.rest.top_set = three_to_five;
         with.linear.rest.back_off = two_to_three;
         let scales = seed::scales().expect("the seed builds");
-        let chart = domain::prescription::SbsChart::published().expect("the chart builds");
+        let chart = domain::prescription::SbsChart::squat_2x_int().expect("the chart builds");
         let consulted = Consulted {
             planned_with: &with,
-            chart: &chart,
+            chart: Some(&chart),
             scales: &scales,
             ladders: &super::NO_LADDERS,
             loaded: &super::NO_LOADS,

@@ -1,4 +1,4 @@
-//! Stronger By Science's two-day intermediate squat routine.
+//! Stronger By Science's published programmes.
 //!
 //! Two halves, and the split is the interesting part. [`chart`] is the published
 //! table and the arithmetic that moves the maximum through it — the same for
@@ -15,9 +15,9 @@ pub mod programme;
 pub mod progression;
 
 pub use chart::{
-    CompletedSet, InvalidSbs, SbsChart, SbsDay, SbsSession, SbsWeek, WEEKS, achieved, advance,
-    maximum_after, training_max_share, working_load,
+    CompletedSet, InvalidSbs, Pace, SbsChart, SbsDay, SbsLine, SbsSession, SbsWeek, WEEKS,
+    achieved, advance, maximum_after, training_max_share, working_load,
 };
 pub use mesocycle::{GATING, Sbs};
-pub use programme::SbsProgramme;
+pub use programme::{PublishedSbs, SbsProgramme};
 pub use progression::{SbsProgression, SbsRest};

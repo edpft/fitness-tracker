@@ -11,7 +11,7 @@ use domain::{
         RideVenue, ZoneProfile, zone::PowerZone,
     },
     measure::PositiveDuration,
-    prescription::{SbsChart, SbsDay, SbsProgramme},
+    prescription::{PublishedSbs, SbsChart, SbsDay, SbsProgramme, SbsSession},
     provider::{ExternalProgramme, MesocycleProvider as _, ProgrammeName, Provider},
     sequence::NonEmpty,
 };
@@ -171,7 +171,7 @@ fn a_recovery_week_drops_the_test() {
 fn squat() -> Fallible<SbsProgramme> {
     Ok(SbsProgramme::new(
         programme("Stronger By Science", "Squat 2x Int")?,
-        SbsChart::published()?,
+        SbsChart::squat_2x_int()?,
     ))
 }
 
@@ -183,8 +183,14 @@ fn squat_two_times_int_tests_in_its_taper_week() {
         .expect("the fixture programme is valid")
         .test_week(2)
         .expect("Squat 2x Int gives a test week");
-    assert!(matches!(week.second, SbsDay::Test { .. }), "{week:?}");
-    assert!(matches!(week.first, SbsDay::Percentage { .. }), "{week:?}");
+    assert!(
+        matches!(week.day(SbsSession::Second), Some(SbsDay::Test { .. })),
+        "{week:?}"
+    );
+    assert!(
+        matches!(week.day(SbsSession::First), Some(SbsDay::Percentage(_))),
+        "{week:?}"
+    );
 }
 
 /// **Its recovery week is its easiest day, twice** (#336).
@@ -194,8 +200,40 @@ fn squat_two_times_int_recovers_on_its_easiest_day() {
     let week = squat
         .recovery_week(2)
         .expect("Squat 2x Int gives a recovery week");
-    assert_eq!(Some(week.first), squat.chart().recovery());
-    assert_eq!(week.first, week.second);
+    assert_eq!(
+        week.day(SbsSession::First).cloned(),
+        squat.chart().recovery()
+    );
+    assert_eq!(week.day(SbsSession::First), week.day(SbsSession::Second));
+}
+
+/// **A recorded programme finds its own chart** (#964): *DL 1x Int* by SBS's
+/// name for it, and its test week is its one-repetition maximum alone.
+#[test]
+fn dl_one_times_int_is_found_by_its_name_and_tests_in_week_four() {
+    let dl =
+        SbsProgramme::of(programme("Stronger By Science", "DL 1x Int").expect("the name is valid"))
+            .expect("this build holds DL 1x Int");
+    assert_eq!(
+        dl.chart(),
+        &SbsChart::dl_1x_int().expect("the chart builds")
+    );
+    let week = dl.test_week(1).expect("DL 1x Int gives a test week");
+    assert_eq!(week.sessions(), 1);
+    assert!(matches!(
+        week.day(SbsSession::First),
+        Some(SbsDay::Test { .. })
+    ));
+    assert!(dl.test_week(2).is_none(), "one session a week, not two");
+}
+
+/// **A programme this build does not hold is refused by name**, rather than
+/// prescribed off another programme's chart.
+#[test]
+fn an_sbs_programme_this_build_does_not_hold_is_refused() {
+    let unheld = programme("Stronger By Science", "DL 2x Int").expect("the name is valid");
+    assert!(PublishedSbs::which(&unheld).is_none());
+    assert!(SbsProgramme::of(unheld).is_err());
 }
 
 /// **A mesocycle is one cycle of the chart ending on its test**, cut from the

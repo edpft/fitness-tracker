@@ -22,7 +22,7 @@ use crate::{
     plan::Plan,
     planner::Discipline,
     prescription::{
-        GymMesocycle, Progression, SbsChart,
+        GymMesocycle, Progression,
         sbs::chart::{SbsDay, SbsSession},
         schedule::WeekKind,
     },
@@ -134,32 +134,30 @@ fn gym_week(plan: &Plan, monday: Date) -> OnCurve {
 
 /// The primary lift's week, where the programme is a published chart.
 ///
-/// **Volume counts both days**, and a back-off taken for a range counts its
-/// middle: 3 × 5–6 is 16.5. **Intensity is the percentage day's share**, the
-/// one day the chart states a share for; the repetition-maximum day states a
-/// count and no load.
+/// **Volume counts every day of the week**, and a back-off taken for a range
+/// counts its middle: 3 × 5–6 is 16.5. **Intensity is the heaviest share the
+/// first day states**, the one day the chart states a share for; a
+/// repetition-maximum day states a count and no load.
 fn primary_point(mesocycle: &GymMesocycle, kind: WeekKind) -> Option<Point> {
     let GymMesocycle::Progression(Progression::Provided { .. }) = mesocycle else {
         return None;
     };
     let week = mesocycle.published_week(kind)?;
-    let chart = SbsChart::published().ok()?;
-    let (first, second) = (
-        chart.day(week, SbsSession::First).ok()?,
-        chart.day(week, SbsSession::Second).ok()?,
-    );
-    let SbsDay::Percentage { share, .. } = first else {
-        return None;
-    };
+    let chart = mesocycle.chart().ok()??;
+    let share = chart.day(week, SbsSession::First).ok()?.heaviest()?;
     Some(Point {
-        volume: working_reps(first) + working_reps(second),
+        volume: chart
+            .days()
+            .filter(|(at, _, _)| *at == week)
+            .map(|(_, _, day)| working_reps(&day))
+            .sum(),
         intensity: f64::from(share.as_basis_points()) / 100.0,
     })
 }
 
-fn working_reps(day: SbsDay) -> f64 {
+fn working_reps(day: &SbsDay) -> f64 {
     match day {
-        SbsDay::Percentage { sets, reps, .. } => f64::from(sets.as_u32() * reps.as_u32()),
+        SbsDay::Percentage(lines) => lines.iter().map(|line| f64::from(line.volume())).sum(),
         SbsDay::RepMax {
             reps,
             back_off_sets,
@@ -221,15 +219,15 @@ mod tests {
     /// 5 × 5, then an 8RM and 3 × 5–6, which is 25 + 8 + 16.5.
     #[test]
     fn a_chart_week_s_volume_is_both_days_working_reps() {
-        let chart = SbsChart::published().expect("the published chart builds");
+        let chart = SbsChart::squat_2x_int().expect("the published chart builds");
         let volumes: Vec<f64> = (1..=4)
             .map(|week| {
                 working_reps(
-                    chart
+                    &chart
                         .day(week, SbsSession::First)
                         .expect("a week of the chart"),
                 ) + working_reps(
-                    chart
+                    &chart
                         .day(week, SbsSession::Second)
                         .expect("a week of the chart"),
                 )

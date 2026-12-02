@@ -41,7 +41,10 @@ pub async fn workouts(store: &Store) -> Result<(), Failure> {
         .scales_on(jiff::ZonedDateTime::now().date())
         .await
         .map_err(failed)?;
-    let chart = domain::prescription::SbsChart::published()
+    let charts = domain::prescription::PublishedSbs::ALL
+        .into_iter()
+        .map(|published| Ok((published, published.chart()?)))
+        .collect::<Result<Vec<_>, domain::prescription::InvalidSbs>>()
         .map_err(|error| Failure::message(error.to_string(), exit::USAGE))?;
 
     match (higher, lower, linear, sbs) {
@@ -53,7 +56,7 @@ pub async fn workouts(store: &Store) -> Result<(), Failure> {
                 ],
                 (linear.0, &linear.1),
                 (sbs.0, &sbs.1),
-                &chart,
+                &charts,
                 &scales,
             );
             Ok(())

@@ -341,9 +341,10 @@ pub fn linear() -> Result<LinearProgression, InvalidSeed> {
     })
 }
 
-/// The first version of SBS: what its published chart leaves out, which is the
-/// warm-up ramp and the rest. The chart itself is SBS's —
-/// [`SbsChart::published`](crate::prescription::SbsChart::published).
+/// The first version of SBS: the warm-up ramp and the rest.
+///
+/// Those are what its published charts leave out. The charts themselves are
+/// SBS's — [`PublishedSbs::chart`](crate::prescription::PublishedSbs::chart).
 ///
 /// # Errors
 ///
@@ -430,14 +431,13 @@ mod pinned {
     #[test]
     fn sbs_is_the_published_chart_and_the_operators_ramp() {
         let seeded = sbs().expect("the shipped SBS builds");
-        let chart = SbsChart::published().expect("the published chart builds");
+        let chart = SbsChart::squat_2x_int().expect("the published chart builds");
 
         assert_eq!(seeded.warmup, linear().expect("linear builds").warmup);
-        let Ok(SbsDay::Percentage { sets, reps, share }) = chart.day(4, SbsSession::First) else {
+        let Ok(day @ SbsDay::Percentage(_)) = chart.day(4, SbsSession::First) else {
             panic!("week 4 opens on a percentage day");
         };
-        assert_eq!((sets.as_u32(), reps.as_u32()), (3, 3));
-        assert_eq!(share.to_string(), "75%");
+        assert_eq!(day.to_string(), "3×3 @ 75%");
         assert!(matches!(
             chart.day(4, SbsSession::Second),
             Ok(SbsDay::Test { .. })
