@@ -19,9 +19,9 @@ use domain::{
     planner::RerunOrdinal,
     planner::{Relative, SessionRole},
     prescription::{
-        DerivedFrom, MesocycleId, PrescribedExercise, PrescribedItem, PrescribedSet,
-        PrescribedSuperset, PrescribedWorkout, SessionOrdinal, SlotId, SupersetMember, Target,
-        WeekIndex, WeekKind, WorkoutShape,
+        DerivedFrom, MesocycleId, PrescribedExercise, PrescribedItem, PrescribedRest,
+        PrescribedSet, PrescribedSuperset, PrescribedWorkout, SessionOrdinal, SlotId,
+        SupersetMember, Target, WeekIndex, WeekKind, WorkoutShape,
     },
     sequence::{AtLeastTwo, NonEmpty},
 };
@@ -842,8 +842,8 @@ fn ramped_primary() -> Result<Deliverable, Box<dyn std::error::Error>> {
         .ok_or("two to three minutes spans")?;
     let into_the_single = Target::Exactly(Duration::from_seconds(120));
 
-    let rested = |mut set: PrescribedSet<RepCount>, rest| {
-        set.rest_after = rest;
+    let rested = |mut set: PrescribedSet<RepCount>, rest: Option<Target<Duration>>| {
+        set.rest = rest.map(PrescribedRest::After);
         set
     };
 
@@ -950,6 +950,104 @@ fn an_exercise_carries_the_longest_rest_it_instructs() {
         "and the range the source cannot hold survives in the notes: {}",
         squat["notes"]
     );
+}
+
+/// *DL 1x Int*'s week 2, trimmed to one set of each line: `2×1 @ 160` and
+/// `3×3 @ 152.5` rested, then `6×3 @ 115` on the minute (#974).
+fn emom_primary() -> Result<Deliverable, Box<dyn std::error::Error>> {
+    let across = Some(PrescribedRest::After(
+        Target::between(Duration::from_seconds(180), Duration::from_seconds(300))
+            .ok_or("three to five minutes spans")?,
+    ));
+    let set = |grams: u64, reps: u32, rest| -> Result<_, Box<dyn std::error::Error>> {
+        let mut set = PrescribedSet::fixed(
+            Load::Absolute(Kg::from_grams(grams)),
+            Target::Exactly(RepCount::new(reps)?),
+        );
+        set.rest = rest;
+        Ok(set)
+    };
+    let deadlift = PrescribedExercise::ForReps {
+        exercise: RepsExercise::DeadliftBarbell,
+        sets: NonEmpty::new(vec![
+            set(160_000, 1, across)?,
+            set(152_500, 3, across)?,
+            set(115_000, 3, Some(PrescribedRest::Emom))?,
+            set(115_000, 3, Some(PrescribedRest::Emom))?,
+        ])?,
+        assisted: None,
+    };
+
+    let mut session = session()?;
+    session.workout = PrescribedWorkout::new(
+        WorkoutShape::new(NonEmpty::new(vec![PrescribedItem::Exercise {
+            slot: SlotId::HipDominant,
+            exercise: deadlift,
+        }])?),
+        session.workout.issued_for(),
+        session.workout.session_role(),
+        session.workout.week(),
+        session.workout.derived_from(),
+        session.workout.mesocycle(),
+        session.workout.issued_at(),
+    );
+    Ok(session)
+}
+
+/// **Sets on the minute are an entry of their own, with no rest timer**
+/// (#974). Hevy holds one rest per exercise, so the rested lines' rest would
+/// otherwise ring between sets that start on the minute.
+#[test]
+fn sets_on_the_minute_cross_as_their_own_entry_with_no_rest() {
+    let rendered = support::corpus::block_on(async {
+        let server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/v1/routine_folders"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "routine_folders": [{ "id": 42, "title": "summer-2026-front-squat" }]
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/v1/routines"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "routine": { "id": "emom" }
+            })))
+            .mount(&server)
+            .await;
+
+        let hevy =
+            HevyRoutines::new(server.uri(), "key").expect("the destination is constructible");
+        hevy.deliver(&emom_primary().expect("the fixture builds"))
+            .await
+            .outcome
+            .expect("the session is delivered");
+
+        let requests = server
+            .received_requests()
+            .await
+            .expect("the mock recorded its requests");
+        let posted = requests
+            .iter()
+            .find(|request| request.url.path() == "/v1/routines")
+            .expect("a routine was posted");
+        serde_json::from_slice::<Value>(&posted.body).expect("the request body is json")
+    })
+    .expect("the runtime runs");
+
+    let exercises = &rendered["routine"]["exercises"];
+    let rested = &exercises[0];
+    let emom = &exercises[1];
+    assert_eq!(rested["exercise_template_id"], emom["exercise_template_id"]);
+    assert_eq!(rested["sets"].as_array().map(Vec::len), Some(2));
+    assert_eq!(rested["rest_seconds"], 300);
+    assert_eq!(emom["sets"].as_array().map(Vec::len), Some(2));
+    assert_eq!(emom["sets"][0]["weight_kg"], 115);
+    assert!(emom["rest_seconds"].is_null(), "{}", emom["rest_seconds"]);
+    assert_eq!(emom["notes"], "EMOM");
+    assert!(exercises[2].is_null(), "two entries and no more");
 }
 
 /// A rep-max day's primary, which is the one shape that mixes the two schemas:

@@ -1650,6 +1650,10 @@ fn set_line<M: std::fmt::Display + domain::measure::Spans>(
             format!("AMRAP − {short_by} @ {}", weight(*load))
         }
     };
+    // No other rest is printed here, but this one is how the sets are run.
+    if set.rest == Some(domain::prescription::PrescribedRest::Emom) {
+        line.push_str(" EMOM");
+    }
     if set.warmup {
         line.push_str(" (warm-up)");
     }

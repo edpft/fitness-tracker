@@ -26,8 +26,8 @@ use domain::{
     planner::{Relative, SessionRole},
     prescription::{
         Anchor, AnchorProvenance, DerivedFrom, MesocycleId, Prescribed, PrescribedExercise,
-        PrescribedItem, PrescribedSet, PrescribedSuperset, PrescribedWorkout, SlotId,
-        SupersetMember, Target, WeekIndex, WeekKind, WorkoutShape,
+        PrescribedItem, PrescribedRest, PrescribedSet, PrescribedSuperset, PrescribedWorkout,
+        SlotId, SupersetMember, Target, WeekIndex, WeekKind, WorkoutShape,
     },
     sequence::{AtLeastTwo, NonEmpty},
 };
@@ -241,9 +241,12 @@ struct SetColumns {
     load_grams: Option<i64>,
     target: Option<TargetColumns>,
     effort: Option<String>,
-    /// The rest instruction, as its two columns. `high` absent is an exact rest;
-    /// both absent is no instruction at all, which is a different fact from a
-    /// rest of zero — a superset instructs zero, and a warm-up instructs nothing.
+    /// Which rest it instructs: `after` a set, or `emom`. Absent is no
+    /// instruction at all, which is a different fact from a rest of zero — a
+    /// superset instructs zero, and a warm-up instructs nothing.
+    rest_kind: Option<&'static str>,
+    /// A rest after the set, as its two columns. `high` absent is an exact
+    /// rest.
     rest: Option<(i64, Option<i64>)>,
     warmup: i64,
 }
@@ -266,9 +269,10 @@ where
         (_, Some(measure)) => Some(target_of(*measure)?),
         (_, None) => None,
     };
-    let rest = match set.rest_after {
-        Some(rest) => Some(rest_bounds(rest)?),
-        None => None,
+    let (rest_kind, rest) = match set.rest {
+        Some(PrescribedRest::After(rest)) => (Some("after"), Some(rest_bounds(rest)?)),
+        Some(PrescribedRest::Emom) => (Some("emom"), None),
+        None => (None, None),
     };
 
     Ok(SetColumns {
@@ -277,6 +281,7 @@ where
         load_grams,
         target,
         effort: set.prescription.effort().map(|rir| rir.as_str().to_owned()),
+        rest_kind,
         rest,
         warmup: i64::from(set.warmup),
     })
@@ -319,9 +324,9 @@ async fn write_set(
             workout, item_position, exercise_position, position,
             variant, load_kind, load_grams,
             target_kind, target_low, target_high,
-            effort, rest_low_seconds, rest_high_seconds, warmup
+            effort, rest_kind, rest_low_seconds, rest_high_seconds, warmup
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ",
         workout,
         item,
@@ -334,6 +339,7 @@ async fn write_set(
         target_low,
         target_high,
         columns.effort,
+        columns.rest_kind,
         rest_low,
         rest_high,
         columns.warmup
@@ -786,6 +792,7 @@ async fn read_exercises(
             SELECT variant AS "variant!: String", load_kind AS "load_kind: String",
                    load_grams AS "load_grams: i64", target_low AS "target_low: i64",
                    target_high AS "target_high: i64", effort AS "effort: String",
+                   rest_kind AS "rest_kind: String",
                    rest_low_seconds AS "rest_low_seconds: i64",
                    rest_high_seconds AS "rest_high_seconds: i64",
                    warmup AS "warmup!: i64"
@@ -810,6 +817,7 @@ async fn read_exercises(
                 target_low: set.target_low,
                 target_high: set.target_high,
                 effort: set.effort,
+                rest_kind: set.rest_kind,
                 rest_low_seconds: set.rest_low_seconds,
                 rest_high_seconds: set.rest_high_seconds,
                 warmup: set.warmup,
@@ -1016,17 +1024,26 @@ fn rebuild<M: Spans>(
         other => return Err(corrupt(&format!("{other:?} is not a prescription variant"))),
     };
 
-    // Both columns absent is no instruction; `low` alone is an exact rest,
-    // including a rest of zero. The two are different facts and the schema keeps
-    // them apart, so nothing here defaults one into the other.
-    let rest_after = match row.rest_low_seconds {
-        Some(low) => Some(rest_from_storage(low, row.rest_high_seconds)?),
-        None => None,
+    // No kind is no instruction; `low` alone is an exact rest, including a
+    // rest of zero. The two are different facts and the schema keeps them
+    // apart, so nothing here defaults one into the other.
+    let rest = match (row.rest_kind.as_deref(), row.rest_low_seconds) {
+        (None, None) => None,
+        (Some("after"), Some(low)) => Some(PrescribedRest::After(rest_from_storage(
+            low,
+            row.rest_high_seconds,
+        )?)),
+        (Some("emom"), None) => Some(PrescribedRest::Emom),
+        (kind, _) => {
+            return Err(corrupt(&format!(
+                "{kind:?} does not match its rest columns"
+            )));
+        }
     };
 
     Ok(PrescribedSet {
         prescription,
-        rest_after,
+        rest,
         warmup: row.warmup != 0,
     })
 }
@@ -1053,6 +1070,7 @@ struct SetRow {
     target_low: Option<i64>,
     target_high: Option<i64>,
     effort: Option<String>,
+    rest_kind: Option<String>,
     rest_low_seconds: Option<i64>,
     rest_high_seconds: Option<i64>,
     warmup: i64,
@@ -1079,7 +1097,7 @@ mod set_tests {
     use domain::{
         gym::Load,
         measure::{Kg, RepCount},
-        prescription::{Prescribed, PrescribedSet},
+        prescription::{Prescribed, PrescribedRest, PrescribedSet, Target},
     };
 
     use super::{SetRow, rebuild, reps_target, set_columns, span};
@@ -1094,7 +1112,7 @@ mod set_tests {
                 load: Load::Absolute(Kg::from_grams(150_000)),
                 short_by: RepCount::new(2).expect("two is a repetition count"),
             },
-            rest_after: None,
+            rest: None,
             warmup: false,
         };
         let columns = set_columns(&set, |target| Ok(reps_target(target))).expect("it flattens");
@@ -1106,6 +1124,7 @@ mod set_tests {
             target_low: Some(target.low),
             target_high: target.high,
             effort: columns.effort.clone(),
+            rest_kind: None,
             rest_low_seconds: None,
             rest_high_seconds: None,
             warmup: columns.warmup,
@@ -1121,5 +1140,47 @@ mod set_tests {
         .expect("it reads back");
         assert_eq!(rebuilt, set);
         assert_eq!(columns.variant, "short_of_amrap");
+    }
+
+    /// **A set on the minute keeps that through the store** (#974), and is
+    /// not read back as a rest of nought, which is a superset's.
+    #[test]
+    fn a_set_on_the_minute_survives_the_store() {
+        let set = PrescribedSet {
+            rest: Some(PrescribedRest::Emom),
+            ..PrescribedSet::fixed(
+                Load::Absolute(Kg::from_grams(115_000)),
+                Target::Exactly(RepCount::new(3).expect("three is a repetition count")),
+            )
+        };
+        let columns = set_columns(&set, |target| Ok(reps_target(target))).expect("it flattens");
+        let target = columns.target.as_ref().expect("the count is in the target");
+        let (rest_low_seconds, rest_high_seconds) = columns
+            .rest
+            .map_or((None, None), |(low, high)| (Some(low), high));
+        let row = SetRow {
+            variant: columns.variant.to_owned(),
+            load_kind: columns.load_kind.map(str::to_owned),
+            load_grams: columns.load_grams,
+            target_low: Some(target.low),
+            target_high: target.high,
+            effort: columns.effort.clone(),
+            rest_kind: columns.rest_kind.map(str::to_owned),
+            rest_low_seconds,
+            rest_high_seconds,
+            warmup: columns.warmup,
+        };
+        let rebuilt = rebuild(&row, |low, high| {
+            span(low, high, |value| {
+                u32::try_from(value)
+                    .ok()
+                    .and_then(|count| RepCount::new(count).ok())
+                    .ok_or_else(|| super::corrupt(&"not a count"))
+            })
+        })
+        .expect("it reads back");
+        assert_eq!(rebuilt, set);
+        assert_eq!(columns.rest_kind, Some("emom"));
+        assert_eq!(rest_low_seconds, None);
     }
 }

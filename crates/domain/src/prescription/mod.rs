@@ -95,7 +95,7 @@ pub use shape::{
 };
 pub use steps::{InvalidLoadSteps, LoadSteps, Step};
 pub use succession::{RECENT_WEEKS, weeks_between};
-pub use target::{Prescribed, PrescribedSet, Target};
+pub use target::{Prescribed, PrescribedRest, PrescribedSet, Target};
 pub use test::{Test, Tested};
 pub use warmup::{WarmupStep, ramp as warmup_ramp};
 pub use workout::{DerivedFrom, MesocycleId, PrescribedWorkout};

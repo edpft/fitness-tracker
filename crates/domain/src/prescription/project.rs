@@ -127,7 +127,7 @@ use super::{
         PrescribedExercise, PrescribedItem, PrescribedSuperset, SlotId, SupersetMember,
         WorkoutShape,
     },
-    target::{Prescribed, PrescribedSet, Target},
+    target::{Prescribed, PrescribedRest, PrescribedSet, Target},
 };
 
 /// Where in a workout's ordered sequence something sits.
@@ -459,11 +459,11 @@ fn set_of<M: Copy + Spans>(
     };
     Some(PrescribedSet {
         prescription,
-        rest_after: set
+        rest: set
             .rest_after
             .as_ref()
             .map(Attributed::copied)
-            .map(Target::Exactly),
+            .map(|rest| PrescribedRest::After(Target::Exactly(rest))),
         warmup: kind == SetKind::Warmup,
     })
 }

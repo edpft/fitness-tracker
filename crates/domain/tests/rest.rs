@@ -13,8 +13,8 @@ use domain::{
     },
     measure::{Duration, Kg, RepCount},
     prescription::{
-        PrescribedExercise, PrescribedItem, PrescribedSet, PrescribedSuperset, Rest, RestScheme,
-        Section, SlotId, Superset, SupersetMember, Target, WorkoutShape, rested,
+        PrescribedExercise, PrescribedItem, PrescribedRest, PrescribedSet, PrescribedSuperset,
+        Rest, RestScheme, Section, SlotId, Superset, SupersetMember, Target, WorkoutShape, rested,
     },
     sequence::{AtLeastTwo, NonEmpty},
 };
@@ -70,13 +70,18 @@ type Rests = Vec<Option<Target<Duration>>>;
 
 fn rests_of(exercise: &PrescribedExercise) -> Rests {
     match exercise {
-        PrescribedExercise::ForReps { sets, .. } => sets.iter().map(|set| set.rest_after).collect(),
-        PrescribedExercise::ForDuration { sets, .. } => {
-            sets.iter().map(|set| set.rest_after).collect()
-        }
-        PrescribedExercise::ForDistance { sets, .. } => {
-            sets.iter().map(|set| set.rest_after).collect()
-        }
+        PrescribedExercise::ForReps { sets, .. } => sets
+            .iter()
+            .map(|set| set.rest.and_then(PrescribedRest::after))
+            .collect(),
+        PrescribedExercise::ForDuration { sets, .. } => sets
+            .iter()
+            .map(|set| set.rest.and_then(PrescribedRest::after))
+            .collect(),
+        PrescribedExercise::ForDistance { sets, .. } => sets
+            .iter()
+            .map(|set| set.rest.and_then(PrescribedRest::after))
+            .collect(),
     }
 }
 
