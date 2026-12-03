@@ -506,7 +506,8 @@ fn provided_plan(mesocycle: &GymMesocycle) {
         .filter_map(|(_, session, day)| match (session, &day) {
             (
                 domain::prescription::SbsSession::First,
-                domain::prescription::SbsDay::Percentage(_),
+                domain::prescription::SbsDay::Percentage(_)
+                | domain::prescription::SbsDay::Amrap { .. },
             ) => Some(day.to_string()),
             _ => None,
         })
@@ -519,10 +520,21 @@ fn provided_plan(mesocycle: &GymMesocycle) {
         .iter()
         .flat_map(domain::prescription::SbsChart::days)
         .any(|(_, _, day)| matches!(day, domain::prescription::SbsDay::RepMax { .. }));
+    let raises = chart
+        .iter()
+        .flat_map(domain::prescription::SbsChart::days)
+        .any(|(_, _, day)| {
+            matches!(day, domain::prescription::SbsDay::Amrap { .. }) && day.moves_the_maximum()
+        });
     if moves {
         println!(
             "  the second session of each week finds a rep max, and that \
              result is what the next week is a share of"
+        );
+    } else if raises {
+        println!(
+            "  week 2's AMRAP raises the maximum by how many it reached, \
+             and the weeks after it are a share of that"
         );
     } else {
         println!("  every week is a share of the maximum it opened on");
@@ -1632,7 +1644,10 @@ fn set_line<M: std::fmt::Display + domain::measure::Spans>(
             |effort| format!("{measure} @ {}, {effort} in reserve", weight(*load)),
         ),
         Prescribed::ToEffort { load, effort, .. } => {
-            format!("as many as @ {}, {effort} in reserve", weight(*load))
+            format!("AMRAP @ {}, {effort} in reserve", weight(*load))
+        }
+        Prescribed::ShortOfAmrap { load, short_by } => {
+            format!("AMRAP − {short_by} @ {}", weight(*load))
         }
     };
     if set.warmup {

@@ -72,6 +72,7 @@ fn prescription() -> impl Strategy<Value = Prescribed<RepCount>> {
                 predicted,
             }
         }),
+        (load(), reps()).prop_map(|(load, short_by)| Prescribed::ShortOfAmrap { load, short_by }),
     ]
 }
 
@@ -119,6 +120,11 @@ proptest! {
             Prescribed::ToEffort { .. } => {
                 prop_assert!(prescription.measure().is_none());
                 prop_assert!(prescription.effort().is_some());
+            }
+            // Measure open, and set in the room by the AMRAP before it.
+            Prescribed::ShortOfAmrap { .. } => {
+                prop_assert!(prescription.measure().is_none());
+                prop_assert!(prescription.effort().is_none());
             }
         }
     }

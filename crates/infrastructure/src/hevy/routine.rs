@@ -370,9 +370,10 @@ fn annotate<M: std::fmt::Display + Spans>(prescription: &Prescribed<M>) -> Optio
         Prescribed::ToEffort {
             effort, predicted, ..
         } => Some(predicted.as_ref().map_or_else(
-            || format!("as many as, {} in reserve", Rir::as_str(*effort)),
-            |measure| format!("~{measure}, {} in reserve", Rir::as_str(*effort)),
+            || format!("AMRAP, {} in reserve", Rir::as_str(*effort)),
+            |measure| format!("AMRAP (~{measure}), {} in reserve", Rir::as_str(*effort)),
         )),
+        Prescribed::ShortOfAmrap { short_by, .. } => Some(format!("AMRAP − {short_by}")),
     }
 }
 
@@ -468,5 +469,56 @@ fn distance_set(exercise: Exercise, set: &PrescribedSet<domain::measure::Distanc
         },
         annotation: note_of(set, ranged),
         rest: rest_of(set),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::{
+        gym::{Exercise, Load, RepsExercise, Rir},
+        measure::{Kg, RepCount},
+        prescription::{Prescribed, PrescribedSet, Target},
+    };
+
+    use super::{SetOutcome, reps_set};
+
+    /// What a working set on the leg press crosses as: its reps, its range,
+    /// and the note.
+    fn crossed(prescription: Prescribed<RepCount>) -> Option<(Option<u32>, bool, Option<String>)> {
+        let set = PrescribedSet {
+            prescription,
+            rest_after: None,
+            warmup: false,
+        };
+        match reps_set(Exercise::Reps(RepsExercise::LegPressMachine), &set) {
+            SetOutcome::Written {
+                set, annotation, ..
+            } => Some((set.reps, set.rep_range.is_some(), annotation)),
+            SetOutcome::Refused { .. } => None,
+        }
+    }
+
+    /// **An AMRAP and the sets short of it cross with no count** (#972): the
+    /// count is found in the room, so the note says what the set is.
+    #[test]
+    fn an_amrap_and_the_sets_short_of_it_cross_with_no_count() {
+        let load = Load::Absolute(Kg::from_grams(150_000));
+        let ten = RepCount::new(10).expect("ten is a repetition count");
+        let two = RepCount::new(2).expect("two is a repetition count");
+        assert_eq!(
+            crossed(Prescribed::ToEffort {
+                load,
+                effort: Rir::Zero,
+                predicted: Some(Target::Exactly(ten)),
+            }),
+            Some((None, false, Some("AMRAP (~10), 0 in reserve".to_owned())))
+        );
+        assert_eq!(
+            crossed(Prescribed::ShortOfAmrap {
+                load,
+                short_by: two
+            }),
+            Some((None, false, Some("AMRAP − 2".to_owned())))
+        );
     }
 }

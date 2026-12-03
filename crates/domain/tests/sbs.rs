@@ -99,7 +99,7 @@ fn the_chart_is_what_the_workbook_states() {
     rep_max(2, 5, 3, 3, 4);
     rep_max(3, 3, 3, 1, 2);
 
-    let Ok(SbsDay::Test { reps: r }) = chart.day(4, SbsSession::Second) else {
+    let Ok(SbsDay::Test { reps: r, .. }) = chart.day(4, SbsSession::Second) else {
         panic!("week 4 day 2 is the test");
     };
     assert_eq!(r.as_u32(), 1, "and it is a single");
@@ -630,5 +630,102 @@ fn dl_1x_int_recovers_on_week_three() {
     assert_eq!(
         chart.recovery().map(|day| day.to_string()).as_deref(),
         Some("6×3 @ 70% EMOM")
+    );
+}
+
+/// **Squat 1x Int, line by line against the workbook's `Squat 1x Int` tab**
+/// (#972): one session a week, three AMRAP days and the test, with the 3×10
+/// after it.
+#[test]
+fn squat_1x_int_is_what_the_workbook_states() {
+    let chart = SbsChart::squat_1x_int().expect("the shipped chart builds");
+    let weeks: Vec<(u32, SbsSession, String)> = chart
+        .days()
+        .map(|(week, session, day)| (week, session, day.to_string()))
+        .collect();
+    assert_eq!(
+        weeks,
+        [
+            (
+                1,
+                SbsSession::First,
+                "AMRAP @ 75% (shoot for 10+), then 5×(AMRAP − 2)".to_owned()
+            ),
+            (
+                2,
+                SbsSession::First,
+                "AMRAP @ 85%, then 5×(AMRAP − 2)".to_owned()
+            ),
+            (
+                3,
+                SbsSession::First,
+                "AMRAP @ 80% (shoot for 8+), then 5×(AMRAP − 2)".to_owned()
+            ),
+            (
+                4,
+                SbsSession::First,
+                "a test at 1, then 3×10 @ 70%".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(chart.sessions(), 1);
+}
+
+/// **Week 2's AMRAP moves the maximum, and nothing else before the test
+/// does**: 5 or fewer holds it, 6–7 adds 2.5kg (SBS's 5lb), 8 or more 5kg
+/// (their 10lb). Off 200kg, week 2's AMRAP is at 170kg.
+#[test]
+fn squat_1x_int_moves_its_maximum_on_week_two_s_amrap() {
+    let chart = SbsChart::squat_1x_int().expect("the shipped chart builds");
+    let opening = Kg::from_grams(200_000);
+    let after = |reached: u32| {
+        maximum_after(
+            &chart,
+            opening,
+            &[
+                // Week 1's AMRAP, however good, moves nothing.
+                (
+                    1,
+                    sets(&[(150_000, 14), (150_000, 12)]).expect("the sets build"),
+                ),
+                (
+                    2,
+                    sets(&[(170_000, reached), (170_000, 4)]).expect("the sets build"),
+                ),
+            ],
+            increment(),
+        )
+        .as_grams()
+    };
+    assert_eq!(
+        [1, 5, 6, 7, 8, 12].map(after),
+        [200_000, 200_000, 202_500, 202_500, 205_000, 205_000]
+    );
+}
+
+/// **A set below the AMRAP's load is not the AMRAP**: a week 2 recorded only
+/// lighter than the 170kg it asked for leaves the maximum where it was.
+#[test]
+fn squat_1x_int_holds_its_maximum_on_an_amrap_below_the_load() {
+    let chart = SbsChart::squat_1x_int().expect("the shipped chart builds");
+    let opening = Kg::from_grams(200_000);
+    let maximum = maximum_after(
+        &chart,
+        opening,
+        &[(2, sets(&[(160_000, 10)]).expect("the sets build"))],
+        increment(),
+    );
+    assert_eq!(maximum, opening);
+}
+
+/// **Its recovery session is the 3×10 @ 70% after the test** (#336): every
+/// other day is taken to a maximum. The operator, 2026-12-02: *"recovery is
+/// the 3×10 @ 70%"*.
+#[test]
+fn squat_1x_int_recovers_on_the_lines_after_its_test() {
+    let chart = SbsChart::squat_1x_int().expect("the shipped chart builds");
+    assert_eq!(
+        chart.recovery().map(|day| day.to_string()).as_deref(),
+        Some("3×10 @ 70%")
     );
 }

@@ -23,7 +23,7 @@ use crate::{
     planner::Discipline,
     prescription::{
         GymMesocycle, Progression,
-        sbs::chart::{SbsDay, SbsSession},
+        sbs::chart::{SbsDay, SbsLine, SbsSession},
         schedule::WeekKind,
     },
 };
@@ -150,14 +150,22 @@ fn primary_point(mesocycle: &GymMesocycle, kind: WeekKind) -> Option<Point> {
             .days()
             .filter(|(at, _, _)| *at == week)
             .map(|(_, _, day)| working_reps(&day))
-            .sum(),
+            .sum::<Option<f64>>()?,
         intensity: f64::from(share.as_basis_points()) / 100.0,
     })
 }
 
-fn working_reps(day: &SbsDay) -> f64 {
-    match day {
-        SbsDay::Percentage(lines) => lines.iter().map(|line| f64::from(line.volume())).sum(),
+/// `None` for an AMRAP SBS state no aim for: its count is the operator's, and
+/// guessing it would put a number on the curve that nobody stated.
+fn working_reps(day: &SbsDay) -> Option<f64> {
+    let lines = |lines: &[SbsLine]| {
+        lines
+            .iter()
+            .map(|line| f64::from(line.volume()))
+            .sum::<f64>()
+    };
+    Some(match day {
+        SbsDay::Percentage(day) => day.iter().map(|line| f64::from(line.volume())).sum(),
         SbsDay::RepMax {
             reps,
             back_off_sets,
@@ -168,8 +176,18 @@ fn working_reps(day: &SbsDay) -> f64 {
                     / 2.0;
             f64::from(back_off_sets.as_u32()).mul_add(middle, f64::from(reps.as_u32()))
         }
-        SbsDay::Test { reps } => f64::from(reps.as_u32()),
-    }
+        SbsDay::Amrap {
+            shoot_for,
+            back_off_sets,
+            short_by,
+            ..
+        } => {
+            let reached = shoot_for.as_ref()?.as_u32();
+            let each = reached.saturating_sub(short_by.as_u32());
+            f64::from(back_off_sets.as_u32()).mul_add(f64::from(each), f64::from(reached))
+        }
+        SbsDay::Test { reps, then } => f64::from(reps.as_u32()) + lines(then),
+    })
 }
 
 fn cycling_week(plan: &Plan, monday: Date) -> OnCurve {
@@ -222,15 +240,13 @@ mod tests {
         let chart = SbsChart::squat_2x_int().expect("the published chart builds");
         let volumes: Vec<f64> = (1..=4)
             .map(|week| {
-                working_reps(
-                    &chart
-                        .day(week, SbsSession::First)
-                        .expect("a week of the chart"),
-                ) + working_reps(
-                    &chart
-                        .day(week, SbsSession::Second)
-                        .expect("a week of the chart"),
-                )
+                [SbsSession::First, SbsSession::Second]
+                    .into_iter()
+                    .map(|session| {
+                        working_reps(&chart.day(week, session).expect("a week of the chart"))
+                            .expect("every day states its count")
+                    })
+                    .sum()
             })
             .collect();
         assert_eq!(volumes, vec![49.5, 27.5, 10.5, 10.0]);

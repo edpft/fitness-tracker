@@ -15,7 +15,7 @@ pub mod programme;
 pub mod progression;
 
 pub use chart::{
-    CompletedSet, InvalidSbs, Pace, SbsChart, SbsDay, SbsLine, SbsSession, SbsWeek, WEEKS,
+    CompletedSet, InvalidSbs, Pace, Raises, SbsChart, SbsDay, SbsLine, SbsSession, SbsWeek, WEEKS,
     achieved, advance, maximum_after, training_max_share, working_load,
 };
 pub use mesocycle::{GATING, Sbs};
