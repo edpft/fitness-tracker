@@ -501,6 +501,44 @@ where
     }
 }
 
+/// A trained day beside what this build prescribes it now (#980).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReprescriptionProposal {
+    /// The prescription the day's performance answers.
+    pub id: PrescribedWorkoutId,
+    pub answered: PrescribedWorkout,
+    /// What the performance was performed against, which is what moves.
+    pub reference: DeliveryReference,
+    /// What this build prescribes the day.
+    pub derived: PrescribedWorkout,
+    pub underivable: Vec<UnderivableSlot>,
+    /// The mesocycle's primary, for a page that leads with it.
+    pub primary: Option<SlotId>,
+}
+
+impl ReprescriptionProposal {
+    /// Whether this build prescribes what the day already answered, so
+    /// re-prescribing it would write nothing.
+    #[must_use]
+    pub fn unchanged(&self) -> bool {
+        self.derived.shape() == self.answered.shape()
+    }
+}
+
+/// What re-prescribing a trained day did (#980).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Represcription {
+    /// This build derives the session the day already answered, so nothing
+    /// was written.
+    Unchanged(PrescribedWorkoutId),
+    /// Derived, it differed, and the day's performance now answers `id`
+    /// rather than `superseded`, which is kept as every superseded issue is.
+    Represcribed {
+        superseded: PrescribedWorkoutId,
+        id: PrescribedWorkoutId,
+    },
+}
+
 impl<H, P, G, S, L> Prescribing<H, P, G, S, L>
 where
     H: ExerciseHistory + Sync,
@@ -509,6 +547,84 @@ where
     S: PrescribedWorkoutStore + Sync,
     L: PrescriptionLifecycle + Sync,
 {
+    /// A trained day: what it answered, and what this build prescribes it
+    /// now (#980). Writes nothing, so the page offering the correction can
+    /// show both before it is made.
+    ///
+    /// **Derived as at the day**, which [`Self::derive`] already is: it reads
+    /// the record before the date and the diary as it now stands, so a day
+    /// prescribed wrongly by a defect since fixed is prescribed what the fixed
+    /// build says.
+    ///
+    /// # Errors
+    ///
+    /// [`PrescriptionError::NotTrained`] where nothing performed answers the
+    /// day; otherwise as [`Self::propose`].
+    pub async fn represcription(
+        &self,
+        date: Date,
+    ) -> Result<ReprescriptionProposal, PrescriptionError> {
+        let Some((id, answered)) = self.ports.prescriptions.issued_for(date).await? else {
+            return Err(PrescriptionError::NotTrained { date });
+        };
+        let PrescriptionState::Performed { reference } = self.ports.lifecycle.state_of(id).await?
+        else {
+            return Err(PrescriptionError::NotTrained { date });
+        };
+        let Derivation {
+            workout,
+            underivable,
+            ..
+        } = self.derive(date).await?;
+        let primary = self
+            .ports
+            .mesocycles
+            .on(date)
+            .await?
+            .map(|found| found.mesocycle.primary().slot());
+        Ok(ReprescriptionProposal {
+            id,
+            answered,
+            reference,
+            derived: workout,
+            underivable,
+            primary,
+        })
+    }
+
+    /// Prescribe a day already trained again, as this build derives it, and
+    /// have its performance answer that (#980).
+    ///
+    /// **What the operator trained is what the day should have been
+    /// prescribed**, not what was. The operator, 2026-12-03, after the mix-up
+    /// #960 fixed issued week 2's 5RM day for a Monday he trained as its
+    /// percentage day: *"What I did was attempt to do what I thought should
+    /// have been prescribed on Monday, so this is closest to that."* Left
+    /// linked to the 5RM day, the ramp's `50kg × 5` was read as the 5RM and
+    /// the maximum fell from 97.5kg to 60kg.
+    ///
+    /// Derived again rather than taken from a proposal the page showed, so
+    /// what is written is what the store says at the moment of writing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::represcription`].
+    pub async fn represcribe(&self, date: Date) -> Result<Represcription, PrescriptionError> {
+        let proposal = self.represcription(date).await?;
+        if proposal.unchanged() {
+            return Ok(Represcription::Unchanged(proposal.id));
+        }
+        let id = self
+            .ports
+            .prescriptions
+            .represcribe(&proposal.reference, &proposal.derived)
+            .await?;
+        Ok(Represcription::Represcribed {
+            superseded: proposal.id,
+            id,
+        })
+    }
+
     /// Derive the session the programme, the consulted and the record produce
     /// for a date.
     ///

@@ -330,6 +330,14 @@ pub enum PrescriptionError {
 
     #[error("no slot could be derived, so there is no workout to issue")]
     NothingDerivable,
+
+    /// A day asked to be re-prescribed that nothing performed answers (#980).
+    /// Re-prescribing is a correction to what a trained day answered, so a day
+    /// not yet trained is prescribed the ordinary way.
+    #[error(
+        "nothing performed on {date} answers a prescription, so there is nothing to re-prescribe"
+    )]
+    NotTrained { date: Date },
     /// A test whose target is inherited, with nothing before it to inherit from.
     ///
     /// Refused rather than issued with one slot missing. A test week's whole

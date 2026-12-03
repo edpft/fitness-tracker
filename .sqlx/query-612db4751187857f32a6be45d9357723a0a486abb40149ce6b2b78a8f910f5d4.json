@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT performed_against AS \"performed_against!: String\" FROM gym_workout\n               WHERE landing_record_id = (SELECT MIN(landing_record_id) FROM gym_workout)",
+  "describe": {
+    "columns": [
+      {
+        "name": "performed_against!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "gym_workout",
+            "name": "performed_against"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "612db4751187857f32a6be45d9357723a0a486abb40149ce6b2b78a8f910f5d4"
+}

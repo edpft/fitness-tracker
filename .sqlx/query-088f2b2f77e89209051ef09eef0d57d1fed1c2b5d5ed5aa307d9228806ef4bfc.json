@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO represcribed (reference, prescription, represcribed_at)\n            VALUES (?, ?, ?)\n            ON CONFLICT (reference) DO UPDATE\n            SET prescription = excluded.prescription,\n                represcribed_at = excluded.represcribed_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "088f2b2f77e89209051ef09eef0d57d1fed1c2b5d5ed5aa307d9228806ef4bfc"
+}

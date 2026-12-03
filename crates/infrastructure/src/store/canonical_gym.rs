@@ -444,13 +444,20 @@ impl CanonicalGymReading {
         // Any delivery of this prescription will do: a reference a performance
         // names is a reference that was delivered, so which destination it went
         // to is not a question this has to answer.
+        //
+        // **What a reference answers, not what it delivered** (#980): a day
+        // re-prescribed after it was trained is answered by the
+        // re-prescription, and no longer by the one it superseded.
         let named = sqlx::query!(
             r#"
             SELECT w.session AS "normalised_session!: i64",
                    w.performed_against AS "performed_against!: String"
             FROM gym_workout AS w
-            JOIN prescription_delivery AS d ON d.reference = w.performed_against
-            WHERE d.prescription = ? AND w.stream = 'hevy.workouts'
+            LEFT JOIN represcribed AS r ON r.reference = w.performed_against
+            LEFT JOIN prescription_delivery AS d
+              ON d.reference = w.performed_against AND r.reference IS NULL
+            WHERE COALESCE(r.prescription, d.prescription) = ?
+              AND w.stream = 'hevy.workouts'
             ORDER BY w.started_at_utc ASC, w.landing_record_id ASC
             LIMIT 1
             "#,
@@ -1891,6 +1898,8 @@ impl application::Input for SqliteCanonicalGymSessionStore {
             application::CanonicalLayer::Gym,
         )])
         .and(super::tables(&[super::table::GYM_SESSION]))
+        // What a session answered moves when its day is re-prescribed (#980).
+        .and(application::Reads::of([application::Node::PRESCRIPTIONS]))
     }
 }
 

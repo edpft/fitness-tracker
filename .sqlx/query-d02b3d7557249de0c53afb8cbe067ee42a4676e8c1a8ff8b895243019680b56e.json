@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT reference AS \"reference!: String\", performed AS \"performed!: i64\"\n            FROM (\n                SELECT r.reference AS reference,\n                       EXISTS (\n                           SELECT 1 FROM gym_workout AS w\n                           WHERE w.performed_against = r.reference\n                       ) AS performed,\n                       0 AS delivered,\n                       r.represcribed_at AS at\n                FROM represcribed AS r\n                WHERE r.prescription = ?\n                UNION ALL\n                SELECT d.reference,\n                       EXISTS (\n                           SELECT 1 FROM gym_workout AS w\n                           WHERE w.performed_against = d.reference\n                       ),\n                       1,\n                       d.delivered_at\n                FROM prescription_delivery AS d\n                WHERE d.prescription = ?\n            )\n            ORDER BY delivered, at DESC\n            LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "reference!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "prescription_delivery",
+            "name": "reference"
+          }
+        }
+      },
+      {
+        "name": "performed!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d02b3d7557249de0c53afb8cbe067ee42a4676e8c1a8ff8b895243019680b56e"
+}

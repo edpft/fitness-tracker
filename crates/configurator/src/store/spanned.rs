@@ -726,6 +726,7 @@ spanned! {
 spanned! {
     PrescribedWorkoutStore where Input {
         fn issue(&self, workout: &PrescribedWorkout) -> Result<PrescribedWorkoutId, StoreError>;
+        fn represcribe(&self, performed: &DeliveryReference, workout: &PrescribedWorkout) -> Result<PrescribedWorkoutId, StoreError>;
         fn ordinal_in(&self, plan: &PlanName, date: Date) -> Result<Option<SessionOrdinal>, StoreError>;
     }
     held {

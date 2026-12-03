@@ -14,6 +14,7 @@
 
 use super::authoring::Authoring;
 use application::{PrescribedWorkoutId, PrescribedWorkoutStore, SessionOrdinal, StoreError};
+use domain::prescription::DeliveryReference;
 use domain::{
     gym::{
         Load, Rir, SignedKg,
@@ -431,30 +432,33 @@ fn ordinal_of(position: usize) -> Result<i64, StoreError> {
     i64::try_from(position).map_err(|_| corrupt(&"more sets than the store can hold"))
 }
 
-impl PrescribedWorkoutStore for SqlitePrescribedWorkoutStore {
-    async fn issue(&self, workout: &PrescribedWorkout) -> Result<PrescribedWorkoutId, StoreError> {
-        let mut tx = self.store.writing::<Self>().await?;
+/// Write one prescription, in full, inside the caller's transaction: an issue
+/// on its own, or a re-prescription with the link that makes it one.
+async fn written(
+    tx: &mut Transaction<'_, Sqlite>,
+    zone: &str,
+    workout: &PrescribedWorkout,
+) -> Result<i64, StoreError> {
+    let mesocycle = workout.mesocycle().as_i64();
+    let issued_for = workout.issued_for().to_string();
+    let intensity = workout.session_role().intensity().as_str();
+    let volume = workout.session_role().volume().as_str();
+    let week_kind = workout.week().as_str();
+    let week_index = workout
+        .week()
+        .index()
+        .map(|index| i64::from(index.as_u32()));
+    let Origin {
+        anchor_grams,
+        provenance,
+        anchor_from,
+        anchor_failed,
+        target_grams,
+    } = origin_of(workout.derived_from())?;
+    let issued_at = workout.issued_at().to_string();
 
-        let mesocycle = workout.mesocycle().as_i64();
-        let issued_for = workout.issued_for().to_string();
-        let intensity = workout.session_role().intensity().as_str();
-        let volume = workout.session_role().volume().as_str();
-        let week_kind = workout.week().as_str();
-        let week_index = workout
-            .week()
-            .index()
-            .map(|index| i64::from(index.as_u32()));
-        let Origin {
-            anchor_grams,
-            provenance,
-            anchor_from,
-            anchor_failed,
-            target_grams,
-        } = origin_of(workout.derived_from())?;
-        let issued_at = workout.issued_at().to_string();
-
-        let id = sqlx::query!(
-            r#"
+    let id = sqlx::query!(
+        r#"
             INSERT INTO prescribed_workout (
                 mesocycle, issued_for, zone, session_intensity, session_volume,
                 week_kind, week_index,
@@ -464,64 +468,102 @@ impl PrescribedWorkoutStore for SqlitePrescribedWorkoutStore {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING id AS "id!: i64"
             "#,
-            mesocycle,
-            issued_for,
-            self.zone,
-            intensity,
-            volume,
-            week_kind,
-            week_index,
-            anchor_grams,
-            provenance,
-            anchor_from,
-            anchor_failed,
-            target_grams,
-            issued_at
-        )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| store_error(&error))?
-        .id;
+        mesocycle,
+        issued_for,
+        zone,
+        intensity,
+        volume,
+        week_kind,
+        week_index,
+        anchor_grams,
+        provenance,
+        anchor_from,
+        anchor_failed,
+        target_grams,
+        issued_at
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| store_error(&error))?
+    .id;
 
-        for (position, item) in workout.shape().items().iter().enumerate() {
-            let position = ordinal_of(position)?;
-            let is_superset = i64::from(matches!(item, PrescribedItem::Superset(_)));
-            sqlx::query!(
-                r"
+    for (position, item) in workout.shape().items().iter().enumerate() {
+        let position = ordinal_of(position)?;
+        let is_superset = i64::from(matches!(item, PrescribedItem::Superset(_)));
+        sqlx::query!(
+            r"
                 INSERT INTO prescribed_item (workout, position, is_superset)
                 VALUES (?, ?, ?)
                 ",
+            id,
+            position,
+            is_superset
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| store_error(&error))?;
+
+        for (member, slot) in item.slots().enumerate() {
+            let member = ordinal_of(member)?;
+            let slot = slot.as_str();
+            sqlx::query!(
+                r"
+                    INSERT INTO prescribed_slot (workout, item_position, member_position, slot)
+                    VALUES (?, ?, ?, ?)
+                    ",
                 id,
                 position,
-                is_superset
+                member,
+                slot
             )
             .execute(&mut **tx)
             .await
             .map_err(|error| store_error(&error))?;
-
-            for (member, slot) in item.slots().enumerate() {
-                let member = ordinal_of(member)?;
-                let slot = slot.as_str();
-                sqlx::query!(
-                    r"
-                    INSERT INTO prescribed_slot (workout, item_position, member_position, slot)
-                    VALUES (?, ?, ?, ?)
-                    ",
-                    id,
-                    position,
-                    member,
-                    slot
-                )
-                .execute(&mut **tx)
-                .await
-                .map_err(|error| store_error(&error))?;
-            }
-
-            for (ordinal, exercise) in item.exercises().enumerate() {
-                write_exercise(&mut tx, id, position, ordinal_of(ordinal)?, exercise).await?;
-            }
         }
 
+        for (ordinal, exercise) in item.exercises().enumerate() {
+            write_exercise(tx, id, position, ordinal_of(ordinal)?, exercise).await?;
+        }
+    }
+
+    Ok(id)
+}
+
+impl PrescribedWorkoutStore for SqlitePrescribedWorkoutStore {
+    async fn issue(&self, workout: &PrescribedWorkout) -> Result<PrescribedWorkoutId, StoreError> {
+        let mut tx = self.store.writing::<Self>().await?;
+        let id = written(&mut tx, &self.zone, workout).await?;
+        tx.commit().await?;
+        Ok(PrescribedWorkoutId::new(id))
+    }
+
+    async fn represcribe(
+        &self,
+        performed: &DeliveryReference,
+        workout: &PrescribedWorkout,
+    ) -> Result<PrescribedWorkoutId, StoreError> {
+        let mut tx = self.store.writing::<Self>().await?;
+        let id = written(&mut tx, &self.zone, workout).await?;
+        let reference = performed.as_str();
+        let represcribed_at = workout.issued_at().to_string();
+        // **The link is replaced, not added to**: a day re-prescribed twice is
+        // answered by the second, and the first stays among the date's issues
+        // as every superseded prescription does.
+        sqlx::query!(
+            r"
+            INSERT INTO represcribed (reference, prescription, represcribed_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (reference) DO UPDATE
+            SET prescription = excluded.prescription,
+                represcribed_at = excluded.represcribed_at
+            ",
+            reference,
+            id,
+            represcribed_at
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| store_error(&error))?;
         tx.commit().await?;
         Ok(PrescribedWorkoutId::new(id))
     }
@@ -558,11 +600,17 @@ impl PrescribedWorkoutStore for SqlitePrescribedWorkoutStore {
             -- once and a correction supersedes rather than overwrites, so the
             -- superseded rows are still here and still exactly as they were
             -- issued.
+            --
+            -- **Performed means answered** (#980): a day re-prescribed after
+            -- it was trained is answered by the re-prescription, so that is
+            -- the performed issue and the one it superseded is not.
             ORDER BY EXISTS (
                 SELECT 1
-                FROM prescription_delivery AS d
-                JOIN gym_workout AS w ON w.performed_against = d.reference
-                WHERE d.prescription = prescribed_workout.id
+                FROM gym_workout AS w
+                LEFT JOIN represcribed AS r ON r.reference = w.performed_against
+                LEFT JOIN prescription_delivery AS d
+                  ON d.reference = w.performed_against AND r.reference IS NULL
+                WHERE COALESCE(r.prescription, d.prescription) = prescribed_workout.id
             ) DESC, issued_at DESC
             LIMIT 1
             "#,

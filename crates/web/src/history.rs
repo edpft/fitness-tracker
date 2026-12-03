@@ -349,6 +349,8 @@ fn gym(here: &str, on: Date, session: &CanonicalGymSession, tested: &[RepsExerci
         dl.figures {
             @for (label, value) in &figures { div { dt { (label) } dd { (value) } } }
         }
+        // A day prescribed the wrong session is re-prescribed from here (#980).
+        p.sub { a href=(crate::represcribe::address(here)) { "Re-prescribe this day" } }
         @for (item, first) in items(session) {
             @match item {
                 CanonicalItem::Exercise(exercise) => section.card.exercise { (exercise_sets(here, first, exercise, tested)) },

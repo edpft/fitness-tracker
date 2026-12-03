@@ -270,7 +270,7 @@ fn destination(discipline: Discipline) -> String {
 /// The primary and its sets, and one tap opens the whole session (#773). The
 /// operator, 2026-11-10: *"just showing the primary lift for the next strength
 /// session."* A slot that could not be derived stays in sight, folded or not.
-fn gym_summary(
+pub fn gym_summary(
     workout: &PrescribedWorkout,
     slots: &[UnderivableSlot],
     primary: Option<SlotId>,
