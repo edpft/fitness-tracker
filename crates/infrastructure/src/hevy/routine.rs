@@ -16,8 +16,10 @@
 //!   not inflate a volume count on the phone.
 //! - **Supersets** are an id shared between exercises, and take as many members
 //!   as we group.
-//! - **Rest is per exercise, not per set.** Ours is per set, so the first
+//! - **Rest is per exercise, not per set.** Ours is per set, so the longest
 //!   instruction found is written and anything that disagrees goes to the notes.
+//!   Sets on the minute have no rest a timer can hold, so they go in an entry
+//!   of their own, with no rest and the note "EMOM" (#974).
 //! - There is **no effort field on a routine set** — `rpe` exists when logging a
 //!   workout and not when prescribing one. Every effort target is therefore a
 //!   note, which is a change of medium rather than a loss.
@@ -40,7 +42,9 @@ use domain::{
     gym::{Exercise, Load, Rir},
     measure::{Kg, Spans},
     planner::Relative,
-    prescription::{Prescribed, PrescribedExercise, PrescribedItem, PrescribedSet, Target},
+    prescription::{
+        Prescribed, PrescribedExercise, PrescribedItem, PrescribedRest, PrescribedSet, Target,
+    },
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -227,16 +231,21 @@ fn render_exercise(
 
     let mut refused = 0_usize;
     let mut reason = String::new();
-    let mut groups: Vec<(String, Vec<RoutineSet>)> = Vec::new();
+    // Keyed on the template and on whether the sets start on the minute.
+    let mut groups: Vec<((String, bool), Vec<RoutineSet>)> = Vec::new();
     // **Which bands, first.** Hevy has a number for assistance and nowhere to
     // say what gives it, so the bands go in the note (#454).
-    let mut annotations: Vec<String> = match prescribed {
+    let bands: Vec<String> = match prescribed {
         PrescribedExercise::ForReps {
             assisted: Some(setting),
             ..
         } => vec![setting.to_string()],
         _ => Vec::new(),
     };
+    // The rested sets' notes, and those of the sets on the minute: a rest
+    // range is the rested sets' alone, and an entry carries only its own.
+    let mut rested_notes = bands.clone();
+    let mut emom_notes = [vec!["EMOM".to_owned()], bands].concat();
     let mut rest_seconds = None;
 
     for outcome in rendered {
@@ -246,7 +255,13 @@ fn render_exercise(
                 set,
                 annotation,
                 rest,
+                emom,
             } => {
+                let annotations = if emom {
+                    &mut emom_notes
+                } else {
+                    &mut rested_notes
+                };
                 if let Some(annotation) = annotation
                     && !annotations.contains(&annotation)
                 {
@@ -257,11 +272,12 @@ fn render_exercise(
                 // working sets across the whole of it, so taking the first rest
                 // found would put the warm-up's number on the exercise.
                 rest_seconds = rest_seconds.max(rest);
+                let key = (template_id, emom);
                 match groups.last_mut() {
                     // Consecutive sets on one template stay one entry; a change
-                    // of sign opens a new one.
-                    Some((current, sets)) if *current == template_id => sets.push(set),
-                    _ => groups.push((template_id, vec![set])),
+                    // of sign opens a new one, and so does a change of pace.
+                    Some((current, sets)) if *current == key => sets.push(set),
+                    _ => groups.push((key, vec![set])),
                 }
             }
             SetOutcome::Refused { message } => {
@@ -278,13 +294,17 @@ fn render_exercise(
         });
     }
 
-    let notes = annotations.join("; ");
-    for (template_id, sets) in groups {
+    for ((template_id, emom), sets) in groups {
+        let (rest_seconds, notes) = if emom {
+            (None, emom_notes.join("; "))
+        } else {
+            (rest_seconds, rested_notes.join("; "))
+        };
         into.push(RoutineExercise {
             exercise_template_id: template_id,
             superset_id,
             rest_seconds,
-            notes: notes.clone(),
+            notes,
             sets,
         });
     }
@@ -298,6 +318,8 @@ enum SetOutcome {
         /// What the source has no field for, in words.
         annotation: Option<String>,
         rest: Option<u64>,
+        /// Whether the set starts on the minute.
+        emom: bool,
     },
     Refused {
         message: String,
@@ -328,7 +350,14 @@ const fn kind(warmup: bool) -> &'static str {
 /// the operator's instruction is to take the longest — a rest cut short is a
 /// worse error than one overrun, and the range itself survives in the notes.
 fn rest_of<M: Spans>(set: &PrescribedSet<M>) -> Option<u64> {
-    set.rest_after.map(|rest| rest.maximum().as_seconds())
+    set.rest
+        .and_then(PrescribedRest::after)
+        .map(|rest| rest.maximum().as_seconds())
+}
+
+/// Whether a set starts on the minute.
+const fn emom_of<M: Spans>(set: &PrescribedSet<M>) -> bool {
+    matches!(set.rest, Some(PrescribedRest::Emom))
 }
 
 /// Everything about a set the source has no field for, as one phrase.
@@ -355,7 +384,7 @@ fn note_of<M: fmt::Display + Spans>(
 
 /// The rest instruction as words, where it says more than one number can.
 fn rest_note(set: &PrescribedSet<impl Spans>) -> Option<String> {
-    match set.rest_after? {
+    match set.rest?.after()? {
         Target::Exactly(_) => None,
         range @ Target::Range { .. } => Some(format!("rest {range}")),
     }
@@ -407,6 +436,7 @@ fn reps_set(exercise: Exercise, set: &PrescribedSet<domain::measure::RepCount>) 
         },
         annotation: note_of(set, None),
         rest: rest_of(set),
+        emom: emom_of(set),
     }
 }
 
@@ -438,6 +468,7 @@ fn duration_set(exercise: Exercise, set: &PrescribedSet<domain::measure::Duratio
         },
         annotation: note_of(set, ranged),
         rest: rest_of(set),
+        emom: emom_of(set),
     }
 }
 
@@ -469,6 +500,7 @@ fn distance_set(exercise: Exercise, set: &PrescribedSet<domain::measure::Distanc
         },
         annotation: note_of(set, ranged),
         rest: rest_of(set),
+        emom: emom_of(set),
     }
 }
 
@@ -487,7 +519,7 @@ mod tests {
     fn crossed(prescription: Prescribed<RepCount>) -> Option<(Option<u32>, bool, Option<String>)> {
         let set = PrescribedSet {
             prescription,
-            rest_after: None,
+            rest: None,
             warmup: false,
         };
         match reps_set(Exercise::Reps(RepsExercise::LegPressMachine), &set) {

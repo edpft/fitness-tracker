@@ -24,7 +24,7 @@ use domain::{
     prescription::{
         Anchor, AnchorProvenance, Attempts, BlockPeriodisation, BlockWeek, ByIntensity,
         DeliveryReference, DerivedFrom, GatingTopSet, GymMesocycle, Ladder, Linear, LoadSteps,
-        Opening, Pace, Position, PrescribedExercise, PrescribedItem, PrescribedSet,
+        Opening, Pace, Position, PrescribedExercise, PrescribedItem, PrescribedRest, PrescribedSet,
         PrescribedSuperset, PrescribedWorkout, PrescriptionState, Progress, Progression, Sbs,
         SbsChart, SbsDay, SbsLine, SbsSession, Scales, Section, SlotId, Superset, SupersetMember,
         Target, Test, WarmupStep, WeekKind, WeekPlan, Workout, WorkoutShape, anchor,
@@ -1720,18 +1720,16 @@ pub(crate) struct Inheritance {
 }
 
 /// How the primary slot's sets are built, once a load is known.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PrimaryLoad {
     /// A ramp, one top set, and the role's back-offs. The linear rung, and the
     /// light session of a test week, which is a linear session by inheritance.
     TopSet { load: Kg, reps: RepCount },
-    /// A ramp and then sets across, all at one load. Block accumulation, where
-    /// no set can be a maximum because there are five of them.
-    Across {
-        load: Kg,
-        sets: RepCount,
-        reps: RepCount,
-    },
+    /// A ramp and then lines of sets across, in the order the day runs them,
+    /// each at its own load. Block accumulation, where no set can be a maximum
+    /// because there are five of them, and an SBS percentage day: *DL 1x Int*'s
+    /// week 2 is `2×1 @ 90%, 3×3 @ 85%, 6×3 @ 65% EMOM` (#974).
+    Across(NonEmpty<Across>),
     /// A ramp, then three attempts a step apart, the last at `toward` (#136).
     ///
     /// **Nothing is prescribed past the target**, because the target is a
@@ -1744,7 +1742,7 @@ enum PrimaryLoad {
     Attempt {
         toward: Kg,
         reps: RepCount,
-        then: Option<Across>,
+        then: Vec<Across>,
     },
     /// A ramp, one set of as many repetitions as possible at a stated load,
     /// then back-offs at the same load, each `short_by` fewer than it reached.
@@ -1778,12 +1776,42 @@ enum PrimaryLoad {
     },
 }
 
-/// Sets across at one load, after the day's main work.
+/// One line of sets across at one load, and how they are spaced.
 #[derive(Clone, Copy)]
 struct Across {
     load: Kg,
     sets: RepCount,
     reps: RepCount,
+    pace: Pace,
+}
+
+impl Across {
+    /// Sets with the rest every progression gives sets across.
+    const fn rested(load: Kg, sets: RepCount, reps: RepCount) -> Self {
+        Self {
+            load,
+            sets,
+            reps,
+            pace: Pace::Rested,
+        }
+    }
+
+    /// A line of the chart, off the maximum it is a share of.
+    fn of_chart(line: SbsLine, maximum: Kg, increment: Kg) -> Result<Self, UnderivableReason> {
+        let SbsLine {
+            sets,
+            reps,
+            share,
+            pace,
+        } = line;
+        let load = working_load(maximum, share, increment).ok_or(UnderivableReason::NoLadder)?;
+        Ok(Self {
+            load,
+            sets,
+            reps,
+            pace,
+        })
+    }
 }
 
 /// The primary slot: a warm-up ramp, and then whatever this template asks for.
@@ -1884,7 +1912,8 @@ fn primary_slot_item(
     let into_work = sets
         .iter()
         .find(|set| !set.warmup)
-        .and_then(|set| set.rest_after)
+        .and_then(|set| set.rest)
+        .and_then(PrescribedRest::after)
         .map_or(Duration::ZERO, Target::minimum);
     let sets = warmup_rested(&sets, into_work);
     Derived::item(PrescribedItem::Exercise {
@@ -2073,22 +2102,13 @@ fn chart_load(
 
     match day {
         SbsDay::Percentage(lines) => {
-            let SbsLine {
-                sets,
-                reps,
-                share,
-                pace: Pace::Rested,
-            } = *lines.first()
-            else {
-                return Err(UnderivableReason::SeveralLines);
-            };
-            if lines.count() > 1 {
-                return Err(UnderivableReason::SeveralLines);
-            }
-            let Some(load) = working_load(maximum, share, increment) else {
-                return Err(UnderivableReason::NoLadder);
-            };
-            Ok(PrimaryLoad::Across { load, sets, reps })
+            let lines = lines
+                .iter()
+                .map(|line| Across::of_chart(*line, maximum, increment))
+                .collect::<Result<Vec<_>, _>>()?;
+            NonEmpty::new(lines)
+                .map(PrimaryLoad::Across)
+                .map_err(|_| UnderivableReason::NoWorkingSet)
         }
         SbsDay::RepMax {
             reps,
@@ -2129,23 +2149,10 @@ fn chart_load(
             })
         }
         SbsDay::Test { reps, then } => {
-            let then = match then.as_slice() {
-                [] => None,
-                [
-                    SbsLine {
-                        sets,
-                        reps,
-                        share,
-                        pace: Pace::Rested,
-                    },
-                ] => Some(Across {
-                    load: working_load(maximum, *share, increment)
-                        .ok_or(UnderivableReason::NoLadder)?,
-                    sets: *sets,
-                    reps: *reps,
-                }),
-                _ => return Err(UnderivableReason::SeveralLines),
-            };
+            let then = then
+                .into_iter()
+                .map(|line| Across::of_chart(line, maximum, increment))
+                .collect::<Result<Vec<_>, _>>()?;
             Ok(PrimaryLoad::Attempt {
                 toward: maximum,
                 reps,
@@ -2188,7 +2195,7 @@ fn block_load(
                 return Ok(PrimaryLoad::Attempt {
                     toward: steps.quantise_loaded(share.of(anchor)),
                     reps: test.reps(),
-                    then: None,
+                    then: Vec::new(),
                 });
             }
             // The other session of that week, at the load the block states for
@@ -2213,13 +2220,16 @@ fn block_load(
             if sets.as_u32() == 1 {
                 Ok(PrimaryLoad::TopSet { load, reps })
             } else {
-                Ok(PrimaryLoad::Across { load, sets, reps })
+                Ok(PrimaryLoad::Across(NonEmpty::of(
+                    Across::rested(load, sets, reps),
+                    Vec::new(),
+                )))
             }
         }
         WeekPlan::ExitTest { reps, expected } => Ok(PrimaryLoad::Attempt {
             toward: steps.quantise_loaded(expected.of(anchor)),
             reps,
-            then: None,
+            then: Vec::new(),
         }),
     }
 }
@@ -2259,7 +2269,7 @@ fn test_load(
         return Ok(PrimaryLoad::Attempt {
             toward: steps.quantise_loaded(target),
             reps: test.reps(),
-            then: None,
+            then: Vec::new(),
         });
     }
 
@@ -2800,7 +2810,7 @@ const fn sbs_rest(with: &PlannedWith) -> PrimaryRest {
 /// A working set of the primary, with the rest its kind of set takes.
 const fn resting(set: PrescribedSet<RepCount>, rest: Target<Duration>) -> PrescribedSet<RepCount> {
     PrescribedSet {
-        rest_after: Some(rest),
+        rest: Some(PrescribedRest::After(rest)),
         ..set
     }
 }
@@ -2822,22 +2832,26 @@ fn primary_sets(
     // The ramp is a share of what the session is working toward, whatever that
     // is — never of the anchor. Ramping off the anchor had the operator warming
     // up toward a number they had passed three weeks earlier (decision 0011).
-    let toward = match plan {
-        PrimaryLoad::TopSet { load, .. }
-        | PrimaryLoad::Across { load, .. }
-        | PrimaryLoad::Amrap { load, .. } => load,
-        PrimaryLoad::RepMax { toward, .. } => toward,
+    let toward = match &plan {
+        PrimaryLoad::TopSet { load, .. } | PrimaryLoad::Amrap { load, .. } => *load,
+        // **The heaviest line, wherever the day puts it.** On every day SBS
+        // publish it is also the first.
+        PrimaryLoad::Across(lines) => lines
+            .iter()
+            .map(|line| line.load)
+            .fold(lines.first().load, Kg::max),
+        PrimaryLoad::RepMax { toward, .. } => *toward,
         // A test's ramp leads into its first attempt, which is the next thing
         // loaded — not the target two steps above it (#136).
-        PrimaryLoad::Attempt { toward, .. } => Attempts::toward(toward, steps).first(),
+        PrimaryLoad::Attempt { toward, .. } => Attempts::toward(*toward, steps).first(),
     };
     // **The ramp's repetition counts follow the top set's** (decision 0030), but
     // only where the top set is maximal: a percentage day states a submaximal
     // load, so its ramp has nothing to rehearse. The stored ramp is the floor in
     // both cases, so a low count leaves it exactly as authored.
-    let ramp = match plan {
+    let ramp = match &plan {
         PrimaryLoad::RepMax { reps, .. } | PrimaryLoad::Attempt { reps, .. } => {
-            Cow::Owned(warmup_ramp(floor, reps))
+            Cow::Owned(warmup_ramp(floor, *reps))
         }
         PrimaryLoad::TopSet { .. } | PrimaryLoad::Across { .. } | PrimaryLoad::Amrap { .. } => {
             Cow::Borrowed(floor)
@@ -2867,16 +2881,9 @@ fn primary_sets(
                 ));
             }
         }
-        PrimaryLoad::Across {
-            load,
-            sets: across,
-            reps,
-        } => {
-            for _ in 0..across.as_u32() {
-                sets.push(resting(
-                    PrescribedSet::fixed(Load::Absolute(load), Target::Exactly(reps)),
-                    rest.across,
-                ));
+        PrimaryLoad::Across(lines) => {
+            for line in lines.iter() {
+                sets.extend(across_sets(*line, rest));
             }
         }
         PrimaryLoad::Attempt { toward, reps, then } => {
@@ -2903,8 +2910,8 @@ fn primary_sets(
                     .with_effort(domain::gym::Rir::Zero),
                 rest.attempt,
             ));
-            if let Some(after) = then {
-                sets.extend(across_after_the_test(after, rest));
+            for line in then {
+                sets.extend(across_sets(line, rest));
             }
         }
         PrimaryLoad::Amrap {
@@ -2949,17 +2956,24 @@ fn primary_sets(
     sets
 }
 
-/// The sets across that follow a test, at a load the test does not move.
-fn across_after_the_test(after: Across, rest: PrimaryRest) -> Vec<PrescribedSet<RepCount>> {
-    let Across { load, sets, reps } = after;
-    (0..sets.as_u32())
-        .map(|_| {
-            resting(
-                PrescribedSet::fixed(Load::Absolute(load), Target::Exactly(reps)),
-                rest.across,
-            )
-        })
-        .collect()
+/// One line of sets across: rested as sets across are, or each starting on
+/// the minute.
+fn across_sets(line: Across, rest: PrimaryRest) -> Vec<PrescribedSet<RepCount>> {
+    let Across {
+        load,
+        sets,
+        reps,
+        pace,
+    } = line;
+    let set = PrescribedSet::fixed(Load::Absolute(load), Target::Exactly(reps));
+    let set = match pace {
+        Pace::Rested => resting(set, rest.across),
+        Pace::Emom => PrescribedSet {
+            rest: Some(PrescribedRest::Emom),
+            ..set
+        },
+    };
+    (0..sets.as_u32()).map(|_| set).collect()
 }
 
 /// An AMRAP and the sets short of it, all at one load.
@@ -2982,7 +2996,7 @@ fn amrap_sets(
                 effort: domain::gym::Rir::Zero,
                 predicted: shoot_for.map(Target::Exactly),
             },
-            rest_after: None,
+            rest: None,
             warmup: false,
         },
         rest.rep_max,
@@ -2991,7 +3005,7 @@ fn amrap_sets(
         resting(
             PrescribedSet {
                 prescription: domain::prescription::Prescribed::ShortOfAmrap { load, short_by },
-                rest_after: None,
+                rest: None,
                 warmup: false,
             },
             rest.back_off,
@@ -3724,7 +3738,7 @@ mod ramp_tests {
         let plan = PrimaryLoad::Attempt {
             toward: Kg::from_grams(92_500),
             reps: RepCount::new(1).expect("one is a repetition count"),
-            then: None,
+            then: Vec::new(),
         };
         assert_eq!(reps_of(plan).expect("the seed builds"), vec![4, 3, 2, 1]);
     }
@@ -3737,7 +3751,7 @@ mod ramp_tests {
         let plan = PrimaryLoad::Attempt {
             toward: Kg::from_grams(95_000),
             reps: RepCount::new(1).expect("one is a repetition count"),
-            then: None,
+            then: Vec::new(),
         };
         let with = super::shipped().expect("the seed builds");
         let scales = seed::scales().expect("the seed builds");
@@ -3858,6 +3872,68 @@ mod ramp_tests {
         );
     }
 
+    /// *DL 1x Int*'s week 2 off a 180kg maximum (#974): every line of the
+    /// day in the order it runs them, floored to the 2.5kg grid, the first two
+    /// rested as sets across and the last starting on the minute. The ramp
+    /// builds toward the heaviest line.
+    #[test]
+    fn dl_1x_int_prescribes_every_line_of_its_day_and_the_last_on_the_minute() {
+        use domain::prescription::{PrescribedRest, SbsSession};
+
+        let with = super::shipped().expect("the seed builds");
+        let scales = seed::scales().expect("the seed builds");
+        let chart = domain::prescription::SbsChart::dl_1x_int().expect("the chart builds");
+        let consulted = Consulted {
+            planned_with: &with,
+            chart: Some(&chart),
+            scales: &scales,
+            ladders: &super::NO_LADDERS,
+            loaded: &super::NO_LOADS,
+        };
+        let steps = LoadSteps::uniform(Kg::from_grams(2_500)).expect("a barbell is one band");
+        let day = chart
+            .day(2, SbsSession::First)
+            .expect("week 2 of the chart");
+        let plan = super::chart_load(day, Kg::from_grams(180_000), &steps)
+            .expect("a day of several lines derives");
+        let rest = super::sbs_rest(&with);
+        let sets = primary_sets(
+            plan,
+            &consulted,
+            &consulted.planned_with.sbs.warmup,
+            rest,
+            SessionRole::new(Relative::Lower, Relative::Lower),
+            &steps,
+        );
+
+        let working: Vec<(String, Option<PrescribedRest>)> = sets
+            .iter()
+            .filter(|set| !set.warmup)
+            .map(|set| (set.to_string(), set.rest))
+            .collect();
+        let across = Some(PrescribedRest::After(rest.across));
+        assert_eq!(
+            working,
+            [
+                vec![("160 kg × 1".to_owned(), across); 2],
+                vec![("152.5 kg × 3".to_owned(), across); 3],
+                vec![("115 kg × 3".to_owned(), Some(PrescribedRest::Emom)); 6],
+            ]
+            .concat()
+        );
+
+        let ramp = sets.iter().rfind(|set| set.warmup);
+        assert!(
+            ramp.is_some_and(|set| {
+                matches!(
+                    set.prescription.load(),
+                    domain::gym::Load::Absolute(load) if load < Kg::from_grams(160_000)
+                )
+            }),
+            "the ramp builds toward the heaviest line, 160kg"
+        );
+    }
+
     /// **The primary rests as its progression says** (operator, 2026-10-27):
     /// after the top set for the top set's rest, after each back-off for the
     /// back-off's, and the step into the top set for the bottom of its rest.
@@ -3901,7 +3977,13 @@ mod ramp_tests {
             Duration::from_seconds(180),
         );
 
-        let rests: Vec<Option<Target<Duration>>> = sets.iter().map(|set| set.rest_after).collect();
+        let rests: Vec<Option<Target<Duration>>> = sets
+            .iter()
+            .map(|set| {
+                set.rest
+                    .and_then(domain::prescription::PrescribedRest::after)
+            })
+            .collect();
         assert_eq!(
             rests,
             vec![
@@ -3919,11 +4001,14 @@ mod ramp_tests {
     #[test]
     fn a_percentage_day_keeps_the_stored_ramp_however_many_reps_it_runs() {
         // 5 × 5 @ 80% is not a maximum, so its ramp has nothing to rehearse.
-        let plan = PrimaryLoad::Across {
-            load: Kg::from_grams(74_000),
-            sets: RepCount::new(5).expect("five is a set count"),
-            reps: RepCount::new(5).expect("five is a repetition count"),
-        };
+        let plan = PrimaryLoad::Across(domain::sequence::NonEmpty::of(
+            super::Across::rested(
+                Kg::from_grams(74_000),
+                RepCount::new(5).expect("five is a set count"),
+                RepCount::new(5).expect("five is a repetition count"),
+            ),
+            Vec::new(),
+        ));
         assert_eq!(reps_of(plan).expect("the seed builds"), vec![4, 3, 2, 1]);
     }
 }

@@ -30,7 +30,7 @@ use crate::measure::{Duration, Spans};
 use super::{
     design::{RestScheme, Superset},
     shape::{PrescribedExercise, PrescribedItem, SlotId, WorkoutShape},
-    target::{PrescribedSet, Target},
+    target::{PrescribedRest, PrescribedSet, Target},
 };
 
 /// What follows this exercise, which is what decides its rest.
@@ -154,7 +154,8 @@ pub fn warmup_rested<M: Spans + Copy>(
         }
         PrescribedSet {
             prescription: set.prescription,
-            rest_after: (Some(index) == last_warmup).then_some(Target::Exactly(into_work)),
+            rest: (Some(index) == last_warmup)
+                .then_some(PrescribedRest::After(Target::Exactly(into_work))),
             warmup: true,
         }
     })
@@ -167,7 +168,11 @@ fn sets_rested<M: Spans + Copy>(
 ) -> crate::sequence::NonEmpty<PrescribedSet<M>> {
     let working = sets.map_indexed(|_, set| PrescribedSet {
         prescription: set.prescription,
-        rest_after: if set.warmup { None } else { Some(rest) },
+        rest: if set.warmup {
+            None
+        } else {
+            Some(PrescribedRest::After(rest))
+        },
         warmup: set.warmup,
     });
     warmup_rested(&working, into_work)

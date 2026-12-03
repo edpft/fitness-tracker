@@ -79,7 +79,7 @@ fn prescription() -> impl Strategy<Value = Prescribed<RepCount>> {
 fn prescribed_set() -> impl Strategy<Value = PrescribedSet<RepCount>> {
     (prescription(), any::<bool>()).prop_map(|(prescription, warmup)| PrescribedSet {
         prescription,
-        rest_after: None,
+        rest: None,
         warmup,
     })
 }

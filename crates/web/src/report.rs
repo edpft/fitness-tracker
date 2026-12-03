@@ -19,7 +19,7 @@ use domain::{
     measure::{Duration, PositiveDuration, Spans},
     planner::{Discipline, ScheduledSlot},
     prescription::{
-        Prescribed as Set, PrescribedExercise, PrescribedSet, PrescribedWorkout, Target,
+        Prescribed as Set, PrescribedExercise, PrescribedRest, PrescribedSet, PrescribedWorkout,
         shape::SlotId,
     },
     schedule::DayPart,
@@ -358,23 +358,33 @@ fn exercise(prescribed: &PrescribedExercise) -> Markup {
 /// An exercise's sets as lines, repeats collapsed to `3 × 10`: the warm-ups on
 /// one quiet line, then the working sets. The operator, 2026-11-09: *"we
 /// don't need a row for each, 3x 10 etc is enough."* A rest every working set
-/// shares is said once, above them.
+/// shares is said once, above them. Sets on the minute say so on their own
+/// line, since nothing above them is a rest they take.
 fn set_lines<'a, M>(sets: impl Iterator<Item = &'a PrescribedSet<M>>) -> Markup
 where
     M: Spans + std::fmt::Display + 'a,
 {
     let (warmups, working): (Vec<&PrescribedSet<M>>, Vec<&PrescribedSet<M>>) =
         sets.partition(|set| set.warmup);
-    let rests: Vec<Option<&Target<Duration>>> = working.iter().map(|set| rest(set)).collect();
+    let rests: Vec<Option<PrescribedRest>> = working.iter().map(|set| rest(set)).collect();
     let shared = match rests.first() {
-        Some(Some(first)) if rests.iter().all(|rest| *rest == Some(*first)) => Some(*first),
+        Some(Some(PrescribedRest::After(first)))
+            if rests
+                .iter()
+                .all(|rest| *rest == Some(PrescribedRest::After(*first))) =>
+        {
+            Some(*first)
+        }
         _ => None,
     };
     let warmups = collapsed(warmups.iter().map(|set| set_line(set)));
     let working = collapsed(working.iter().map(|set| {
         let line = set_line(set);
         match rest(set) {
-            Some(rest) if shared.is_none() => format!("{line}, rest {rest}"),
+            Some(PrescribedRest::Emom) => format!("{line}, EMOM"),
+            Some(PrescribedRest::After(rest)) if shared.is_none() => {
+                format!("{line}, rest {rest}")
+            }
             _ => line,
         }
     }));
@@ -387,10 +397,11 @@ where
 
 /// The rest after a set, unless it is none, which is how a superset's members
 /// follow one another.
-fn rest<M: Spans>(set: &PrescribedSet<M>) -> Option<&Target<Duration>> {
-    set.rest_after
-        .as_ref()
-        .filter(|rest| rest.maximum() != Duration::ZERO)
+fn rest<M: Spans>(set: &PrescribedSet<M>) -> Option<PrescribedRest> {
+    set.rest.filter(|rest| {
+        rest.after()
+            .is_none_or(|after| after.maximum() != Duration::ZERO)
+    })
 }
 
 /// Lines in order, a run of the same line written once with its count.

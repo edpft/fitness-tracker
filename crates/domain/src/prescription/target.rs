@@ -184,14 +184,47 @@ impl<M: Spans> Prescribed<M> {
     }
 }
 
+/// How long to rest after a set, as instructed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrescribedRest {
+    /// A rest after the set, naturally a range.
+    After(Target<Duration>),
+    /// A set starts on each minute, and the rest is whatever of the minute the
+    /// set leaves. SBS write it "EMOM", and the operator, 2026-12-02: *"Keep
+    /// EMOM as SBS write it."*
+    ///
+    /// **Not a rest of a number of seconds**, because how long the set takes
+    /// decides it, and nothing prescribes that.
+    Emom,
+}
+
+impl PrescribedRest {
+    /// The rest after the set, where it is one; `None` on the minute.
+    #[must_use]
+    pub const fn after(self) -> Option<Target<Duration>> {
+        match self {
+            Self::After(rest) => Some(rest),
+            Self::Emom => None,
+        }
+    }
+}
+
+impl fmt::Display for PrescribedRest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::After(rest) => write!(f, "{rest}"),
+            Self::Emom => f.write_str("EMOM"),
+        }
+    }
+}
+
 /// A prescribed set: the instruction, plus the density axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrescribedSet<M: Spans> {
     pub prescription: Prescribed<M>,
-    /// The instruction, naturally a range. Absent means none was given — not
-    /// that the rest is unknown, which is what the performed side's absence
-    /// means.
-    pub rest_after: Option<Target<Duration>>,
+    /// The instruction. Absent means none was given — not that the rest is
+    /// unknown, which is what the performed side's absence means.
+    pub rest: Option<PrescribedRest>,
     pub warmup: bool,
 }
 
@@ -205,7 +238,7 @@ impl<M: Spans> PrescribedSet<M> {
                 measure,
                 effort: None,
             },
-            rest_after: None,
+            rest: None,
             warmup: false,
         }
     }
@@ -219,7 +252,7 @@ impl<M: Spans> PrescribedSet<M> {
                 measure,
                 effort: None,
             },
-            rest_after: None,
+            rest: None,
             warmup: true,
         }
     }

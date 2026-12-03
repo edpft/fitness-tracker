@@ -81,7 +81,7 @@ pub enum Pace {
     /// A set starts on each minute, and the rest is whatever of the minute the
     /// set leaves. SBS write it "EMOM", and the operator, 2026-12-02: *"Keep
     /// EMOM as SBS write it."*
-    EveryMinute,
+    Emom,
 }
 
 /// One line of a percentage day: sets across at a share of the maximum.
@@ -106,7 +106,7 @@ impl fmt::Display for SbsLine {
         write!(f, "{}×{} @ {}", self.sets, self.reps, self.share)?;
         match self.pace {
             Pace::Rested => Ok(()),
-            Pace::EveryMinute => f.write_str(" EMOM"),
+            Pace::Emom => f.write_str(" EMOM"),
         }
     }
 }
@@ -687,7 +687,7 @@ fn rested(sets: u32, reps: u32, points: i32) -> Result<SbsLine, InvalidSbs> {
 }
 
 fn every_minute(sets: u32, reps: u32, points: i32) -> Result<SbsLine, InvalidSbs> {
-    line(sets, reps, points, Pace::EveryMinute)
+    line(sets, reps, points, Pace::Emom)
 }
 
 fn rep_max(reps: u32, sets: u32, low: u32, high: u32) -> Result<SbsDay, InvalidSbs> {

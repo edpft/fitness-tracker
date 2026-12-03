@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO prescribed_set (\n            workout, item_position, exercise_position, position,\n            variant, load_kind, load_grams,\n            target_kind, target_low, target_high,\n            effort, rest_kind, rest_low_seconds, rest_high_seconds, warmup\n        )\n        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": []
+  },
+  "hash": "db946e22d0f84f707d3bda1ed4b03b646291e32b60aef158a7e35294cc6fc5c3"
+}
