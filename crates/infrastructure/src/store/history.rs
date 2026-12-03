@@ -255,9 +255,9 @@ impl SqliteExerciseHistory {
             r#"
             SELECT c.id AS "session!: i64",
                    c.started_at_utc, c.zone, c.on_day,
-                   prescriber.name AS "plan: String",
-                   issued.session_intensity AS "session_intensity: String",
-                   issued.session_volume AS "session_volume: String",
+                   prescriber.name AS "plan?: String",
+                   issued.session_intensity AS "session_intensity?: String",
+                   issued.session_volume AS "session_volume?: String",
                    e.exercise AS "exercise!: String",
                    st.load_kind AS "load_kind!: String",
                    st.load_grams AS "load_grams!: i64",
@@ -288,8 +288,14 @@ impl SqliteExerciseHistory {
             -- reference somehow resolved twice; a join that fanned out would
             -- duplicate every set of the visit, which the gate would read as
             -- sets performed twice.
+            --
+            -- **What the visit answered, which is not always what was
+            -- delivered** (#980): a day re-prescribed after it was trained is
+            -- answered by the re-prescription, and Hevy's link stays as Hevy
+            -- recorded it.
             LEFT JOIN (
-                SELECT stands_on.canonical AS session, MIN(d.prescription) AS prescription
+                SELECT stands_on.canonical AS session,
+                       MIN(COALESCE(r.prescription, d.prescription)) AS prescription
                 FROM (
                     SELECT session AS canonical,
                            identified_normalised_session AS normalised
@@ -305,6 +311,7 @@ impl SqliteExerciseHistory {
                 ) AS stands_on
                 JOIN gym_workout AS w ON w.session = stands_on.normalised
                 JOIN prescription_delivery AS d ON d.reference = w.performed_against
+                LEFT JOIN represcribed AS r ON r.reference = w.performed_against
                 GROUP BY stands_on.canonical
             ) AS link ON link.session = c.id
             LEFT JOIN prescribed_workout AS issued ON issued.id = link.prescription

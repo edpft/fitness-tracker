@@ -2788,6 +2788,25 @@ pub trait PrescribedWorkoutStore {
         workout: &PrescribedWorkout,
     ) -> impl Future<Output = Result<PrescribedWorkoutId, StoreError>> + Send;
 
+    /// Record a prescription for a day already trained, and that whatever was
+    /// performed against `performed` answered it rather than what was
+    /// delivered (#980).
+    ///
+    /// **The performance's link is what moves, not the source's.** The workout
+    /// keeps the reference it was performed against, and the delivery keeps
+    /// the prescription it delivered; this says which prescription that
+    /// reference now answers. A day re-prescribed again is answered by the
+    /// latest.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] if the store is unavailable.
+    fn represcribe(
+        &self,
+        performed: &DeliveryReference,
+        workout: &PrescribedWorkout,
+    ) -> impl Future<Output = Result<PrescribedWorkoutId, StoreError>> + Send;
+
     /// What is in force for a date, if anything.
     ///
     /// **A performed issue, if there is one; otherwise the newest.** A reissue

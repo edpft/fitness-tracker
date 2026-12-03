@@ -323,18 +323,38 @@ impl PrescriptionLifecycle for SqlitePrescriptionDeliveryStore {
         // One query for both questions: has it been delivered, and does any
         // workout name what it was delivered as. Two would let the answer
         // change between them.
+        //
+        // **A re-prescription is reached through the reference it answers**
+        // (#980): it was never delivered, because the day had been trained,
+        // and the workout names the reference the superseded one went out as.
         let row = sqlx::query!(
             r#"
-            SELECT d.reference AS "reference!: String",
-                   EXISTS (
-                       SELECT 1 FROM gym_workout AS w
-                       WHERE w.performed_against = d.reference
-                   ) AS "performed!: i64"
-            FROM prescription_delivery AS d
-            WHERE d.prescription = ?
-            ORDER BY d.delivered_at DESC
+            SELECT reference AS "reference!: String", performed AS "performed!: i64"
+            FROM (
+                SELECT r.reference AS reference,
+                       EXISTS (
+                           SELECT 1 FROM gym_workout AS w
+                           WHERE w.performed_against = r.reference
+                       ) AS performed,
+                       0 AS delivered,
+                       r.represcribed_at AS at
+                FROM represcribed AS r
+                WHERE r.prescription = ?
+                UNION ALL
+                SELECT d.reference,
+                       EXISTS (
+                           SELECT 1 FROM gym_workout AS w
+                           WHERE w.performed_against = d.reference
+                       ),
+                       1,
+                       d.delivered_at
+                FROM prescription_delivery AS d
+                WHERE d.prescription = ?
+            )
+            ORDER BY delivered, at DESC
             LIMIT 1
             "#,
+            id,
             id
         )
         .fetch_optional(&mut *self.store.reading().await?)

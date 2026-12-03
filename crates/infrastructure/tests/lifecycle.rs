@@ -11,9 +11,9 @@
 use crate::support;
 
 use application::{
-    Issuance, PlanAuthor as _, PrescriptionDeliveryStore as _, PrescriptionLifecycle as _,
-    WorkoutPrescriber as _,
-    prescribe::{Authoring, Prescribing, PrescriptionPorts},
+    Issuance, PlanAuthor as _, PrescribedWorkoutStore as _, PrescriptionDeliveryStore as _,
+    PrescriptionLifecycle as _, WorkoutPrescriber as _,
+    prescribe::{Authoring, Prescribing, PrescriptionPorts, Represcription},
 };
 use domain::prescription::{
     DeliveryReference, DestinationName, PrescriptionState, RenderingDigest,
@@ -465,4 +465,103 @@ fn the_store_refuses_to_delete_a_performed_prescription() {
         run!(deliveries.state_of(prescription)),
         PrescriptionState::Performed { .. }
     ));
+}
+
+/// **A trained day re-prescribed is answered by the re-prescription** (#980),
+/// and nothing the source recorded moves.
+///
+/// The operator trained week 2's percentage day against a routine that held
+/// its 5RM day, because a defect since fixed issued the wrong one. Read as the
+/// 5RM day, the ramp's `50kg × 5` moved the maximum from 97.5kg to 60kg. The
+/// plan is re-authored here so the day derives differently, as the fixed build
+/// did for him.
+#[test]
+fn a_trained_day_represcribed_is_answered_by_the_represcription() {
+    let (_directory, pool, id) = run!(issued());
+    let deliveries = SqlitePrescriptionDeliveryStore::new(pool.clone());
+    let performed = application::PrescribedWorkoutId::new(id);
+    let day = Date::constant(2026, 8, 10);
+
+    run!(deliveries.record(
+        performed,
+        &hevy!(),
+        &reference!("routine-6"),
+        &rendering(),
+        Timestamp::UNIX_EPOCH,
+    ));
+    run!(async {
+        sqlx::query!(
+            "UPDATE gym_workout SET performed_against = 'routine-6' \
+             WHERE landing_record_id = (SELECT MIN(landing_record_id) FROM gym_workout)"
+        )
+        .execute(&pool)
+        .await
+    });
+
+    let prescriber = || {
+        Ok::<_, Box<dyn std::error::Error>>(Prescribing::new(PrescriptionPorts {
+            history: SqliteExerciseHistory::new(pool.clone()),
+            mesocycles: SqliteGymMesocycleStore::new(pool.clone(), corpus::zone()?),
+            parameters: SqliteGenerationParameterStore::new(pool.clone()),
+            prescriptions: SqlitePrescribedWorkoutStore::new(
+                pool.clone(),
+                "Europe/London".to_owned(),
+            ),
+            lifecycle: SqlitePrescriptionDeliveryStore::new(pool.clone()),
+        }))
+    };
+    let represcribed = run!(async {
+        support::mesocycle::design(&pool).await?;
+        Authoring::new(SqlitePlanStore::new(pool.clone(), corpus::zone()?))
+            .author(&support::mesocycle::as_plan(
+                support::mesocycle::linear_from(Date::constant(2026, 7, 20))?,
+            )?)
+            .await?;
+        Ok::<_, Box<dyn std::error::Error>>(prescriber()?.represcribe(day).await?)
+    });
+
+    let Represcription::Represcribed { superseded, id: by } = represcribed else {
+        panic!("a day that derives differently is re-prescribed: {represcribed:?}");
+    };
+    assert_eq!(
+        superseded, performed,
+        "what it superseded is what was performed"
+    );
+
+    let (in_force, _) = run!(
+        SqlitePrescribedWorkoutStore::new(pool.clone(), "Europe/London".to_owned()).issued_for(day)
+    )
+    .expect("the day has a prescription in force");
+    assert_eq!(in_force, by, "the re-prescription is the one in force");
+    assert_eq!(
+        run!(deliveries.state_of(by)),
+        PrescriptionState::Performed {
+            reference: reference!("routine-6")
+        },
+        "and it is performed, through the reference the workout names"
+    );
+
+    let named: String = run!(async {
+        sqlx::query_scalar!(
+            r#"SELECT performed_against AS "performed_against!: String" FROM gym_workout
+               WHERE landing_record_id = (SELECT MIN(landing_record_id) FROM gym_workout)"#
+        )
+        .fetch_one(&pool)
+        .await
+    });
+    assert_eq!(
+        named, "routine-6",
+        "the workout's own link is as the source recorded it"
+    );
+    assert_eq!(
+        run!(deliveries.reference_for(performed, &hevy!())),
+        Some(reference!("routine-6")),
+        "and the superseded prescription's delivery is kept"
+    );
+
+    assert_eq!(
+        run!(async { Ok::<_, Box<dyn std::error::Error>>(prescriber()?.represcribe(day).await?) }),
+        Represcription::Unchanged(by),
+        "a day already answered as this build derives it is left as it is"
+    );
 }

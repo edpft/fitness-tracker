@@ -36,6 +36,7 @@ mod pulse_wave_velocity;
 mod range;
 mod report;
 mod reporting;
+mod represcribe;
 mod response;
 mod run;
 mod schedule;
@@ -226,6 +227,10 @@ fn pages() -> Pages {
         .form(
             change_bounds::UNDO,
             axum::routing::post(change_bounds::undone),
+        )
+        .form(
+            represcribe::ROUTE,
+            get(represcribe::shown).post(represcribe::posted),
         )
         .file(body::REPLACED[0], get(to_body))
         .file(body::REPLACED[1], get(to_body))
