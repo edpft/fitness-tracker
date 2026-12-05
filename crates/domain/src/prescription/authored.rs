@@ -32,6 +32,7 @@ use crate::{
         recovery::Recovery,
         sbs::{self, Sbs, WEEKS},
         schedule::{Calendar, InvalidCalendar, Skip},
+        secondary::Secondary,
         test::{Test, Tested},
     },
     provider::{ExternalProgramme, ProvidedFrom},
@@ -80,6 +81,18 @@ pub struct Authored {
     pub week: TrainingWeek,
     /// What this template needs beyond the five facts above.
     pub shape: Shape,
+    /// The lift the lighter session runs instead of the primary, where it
+    /// runs one (#973). Only a test week and a provided cycle take one.
+    pub secondary: Option<AuthoredSecondary>,
+}
+
+/// A secondary lift as authored: the lift, and in a test week the anchor its
+/// attempt states where nothing before measured it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthoredSecondary {
+    pub lift: Secondary,
+    /// Only a test week states one, as with the primary's.
+    pub asserted: Option<Anchor>,
 }
 
 /// The part of a programme that differs by template.
@@ -232,8 +245,42 @@ pub fn mesocycle(
         primary_exercise,
         week,
         shape,
+        secondary,
     } = authored;
 
+    let mesocycle = shaped(
+        start,
+        pattern,
+        primary_exercise,
+        week.clone(),
+        shape,
+        (fills, interruptions, zone),
+        (linear, scales),
+    )?;
+    let Some(secondary) = secondary else {
+        return Ok(mesocycle);
+    };
+    // The lighter session is the secondary's, so a week without one would
+    // never run it — nor, in a test week, ever test it.
+    if !week.offers(Secondary::ROLE) {
+        return Err(InconsistentMesocycle::TestNeverRunsItsSession {
+            role: Secondary::ROLE,
+        }
+        .into());
+    }
+    Ok(mesocycle.with_secondary(secondary.lift, secondary.asserted)?)
+}
+
+/// The mesocycle of one shape, before any secondary lift.
+fn shaped(
+    start: Date,
+    pattern: PrimaryPattern,
+    primary_exercise: Exercise,
+    week: TrainingWeek,
+    shape: Shape,
+    (fills, interruptions, zone): (SlotFills, &[Skip], TimeZone),
+    (linear, scales): (&LinearProgression, &Scales),
+) -> Result<GymMesocycle, AuthoringError> {
     match shape {
         Shape::Test {
             reps,

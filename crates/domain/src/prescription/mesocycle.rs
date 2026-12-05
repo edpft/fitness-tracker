@@ -43,6 +43,8 @@
 //! disagree with it. What the store needs is a stable string, and
 //! [`GymMesocycle::template`] derives it from the variant in force.
 
+use std::borrow::Cow;
+
 use crate::{
     gym::exercise::Exercise,
     measure::RepCount,
@@ -53,6 +55,7 @@ use crate::{
         recovery::Recovery,
         sbs::{Sbs, chart},
         schedule::{Calendar, WeekIndex, WeekKind},
+        secondary::Secondary,
     },
     provider::ProvidedFrom,
 };
@@ -186,6 +189,93 @@ impl GymMesocycle {
             Self::Test(test) => test.primary_exercise(),
             Self::Progression(periodisation) => periodisation.primary_exercise(),
             Self::Recovery(recovery) => recovery.primary_exercise(),
+        }
+    }
+
+    /// The lift the lighter session runs in place of the primary, where it
+    /// runs one (#973).
+    pub fn secondary(&self) -> Option<&Secondary> {
+        match self {
+            Self::Test(test) => test.secondary(),
+            Self::Progression(Progression::Provided { cycle, .. }) => cycle.secondary(),
+            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_))
+            | Self::Recovery(_) => None,
+        }
+    }
+
+    /// The same mesocycle with a secondary lift on its lighter session.
+    ///
+    /// # Errors
+    ///
+    /// [`InconsistentMesocycle`] where the secondary does not fill its slot or
+    /// has no programme to follow, or where this mesocycle is neither a test
+    /// week nor a provided cycle, which are the two that run one.
+    pub fn with_secondary(
+        self,
+        secondary: Secondary,
+        asserted: Option<crate::prescription::Anchor>,
+    ) -> Result<Self, InconsistentMesocycle> {
+        match self {
+            Self::Test(test) => Ok(Self::Test(test.with_secondary(secondary, asserted)?)),
+            Self::Progression(Progression::Provided { from, cycle }) => {
+                if asserted.is_some() {
+                    return Err(InconsistentMesocycle::SecondaryAssertsOutsideATest);
+                }
+                Ok(Self::Progression(Progression::Provided {
+                    from,
+                    cycle: cycle.with_secondary(secondary)?,
+                }))
+            }
+            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_))
+            | Self::Recovery(_) => Err(InconsistentMesocycle::SecondaryNeedsATestOrProvidedCycle),
+        }
+    }
+
+    /// The mesocycle as one session sees it.
+    ///
+    /// **The lighter session of a week with a secondary lift is that lift's**
+    /// (#973): its own lift in the primary slot, its own programme's chart, its
+    /// own maximum, and its own test. Everything else is the mesocycle as it
+    /// is, so a mesocycle without a secondary is returned unchanged for either
+    /// session.
+    #[must_use]
+    pub fn into_session(self, role: SessionRole) -> Self {
+        if role == Secondary::ROLE
+            && let Some(view) = self.as_secondary()
+        {
+            return view;
+        }
+        self
+    }
+
+    /// The mesocycle as the session that runs this lift sees it: the view from
+    /// the secondary where it is the secondary's, and the mesocycle itself
+    /// otherwise.
+    ///
+    /// What a maximum is read through: a leg press's maximum is what the leg
+    /// press session measured, never what the deadlift's did.
+    #[must_use]
+    pub fn lifting(&self, exercise: Exercise) -> Cow<'_, Self> {
+        if self.secondary().map(Secondary::exercise) == Some(exercise)
+            && let Some(view) = self.as_secondary()
+        {
+            return Cow::Owned(view);
+        }
+        Cow::Borrowed(self)
+    }
+
+    fn as_secondary(&self) -> Option<Self> {
+        match self {
+            Self::Test(test) => test.as_secondary().map(Self::Test),
+            Self::Progression(Progression::Provided { from, cycle }) => {
+                let programme = cycle.secondary()?.programme()?.clone();
+                Some(Self::Progression(Progression::Provided {
+                    from: from.of(programme),
+                    cycle: cycle.as_secondary()?,
+                }))
+            }
+            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_))
+            | Self::Recovery(_) => None,
         }
     }
 
@@ -449,6 +539,21 @@ pub enum InconsistentMesocycle {
         primary: &'static str,
         fill: &'static str,
     },
+    #[error(
+        "a secondary lift beside a provided cycle needs a programme of its own \
+         to follow, and this one names none"
+    )]
+    SecondaryFollowsNoProgramme,
+    #[error(
+        "a secondary lift runs only beside a test week or a provided cycle, \
+         and this mesocycle is neither"
+    )]
+    SecondaryNeedsATestOrProvidedCycle,
+    #[error(
+        "only a test week states an anchor for its secondary lift: a cycle \
+         programmes from what the test before it measured"
+    )]
+    SecondaryAssertsOutsideATest,
     #[error("the ladder is not a plan: {0}")]
     Ladder(#[from] crate::prescription::ladder::InvalidLadder),
     #[error("the block is not a plan: {0}")]

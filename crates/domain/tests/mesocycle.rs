@@ -263,6 +263,7 @@ fn a_test_that_never_runs_its_session_is_refused() {
                 programme: None,
                 asserted: None,
             },
+            secondary: None,
         },
         filled,
         &[] as &[Skip],

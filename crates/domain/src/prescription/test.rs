@@ -51,6 +51,7 @@ use crate::{
         mesocycle::{InconsistentMesocycle, check_primary},
         repmax::rep_max,
         schedule::{Calendar, InvalidCalendar, Skip},
+        secondary::Secondary,
         shape::SlotId,
     },
     provider::ExternalProgramme,
@@ -147,6 +148,27 @@ pub struct Test {
     ///
     /// [`AnchorProvenance::Asserted`]: crate::prescription::AnchorProvenance::Asserted
     asserted: Option<Anchor>,
+    /// The session the attempt is taken on: [`Self::ROLE`], except in the
+    /// view of a week from its secondary lift (#973), whose attempt is on the
+    /// lighter session.
+    role: SessionRole,
+    /// The secondary lift, tested on the lighter session of the same week
+    /// (#973): *"this mesocycle would have two test days in it's test week
+    /// because it has 2 primary lifts"* (operator, 2026-12-02).
+    ///
+    /// Boxed because it is rare and a mesocycle is held across every await
+    /// of a prescription.
+    secondary: Option<Box<TestedSecondary>>,
+}
+
+/// A secondary lift in a test week, and what its attempt aims at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TestedSecondary {
+    lift: Secondary,
+    /// The anchor the secondary's attempt states, where nothing before this
+    /// week measured that lift: the same seed as [`Test::asserted`], for the
+    /// other lift.
+    asserted: Option<Anchor>,
 }
 
 impl Test {
@@ -218,6 +240,8 @@ impl Test {
             calendar,
             programme,
             asserted,
+            role: Self::ROLE,
+            secondary: None,
         })
     }
 
@@ -244,6 +268,69 @@ impl Test {
             calendar,
             programme,
             asserted,
+            role: Self::ROLE,
+            secondary: None,
+        })
+    }
+
+    /// The same week testing a secondary lift on its lighter session as well.
+    ///
+    /// # Errors
+    ///
+    /// [`InconsistentMesocycle`] for a secondary not counted in repetitions,
+    /// or one that does not fill its slot on the lighter session.
+    pub fn with_secondary(
+        self,
+        secondary: Secondary,
+        asserted: Option<Anchor>,
+    ) -> Result<Self, InconsistentMesocycle> {
+        check_primary(
+            secondary.pattern(),
+            secondary.exercise(),
+            &self.fills,
+            Secondary::ROLE,
+        )?;
+        Ok(Self {
+            secondary: Some(Box::new(TestedSecondary {
+                lift: secondary,
+                asserted,
+            })),
+            ..self
+        })
+    }
+
+    /// The secondary lift this week also tests, where it has one.
+    pub fn secondary(&self) -> Option<&Secondary> {
+        self.secondary.as_deref().map(|tested| &tested.lift)
+    }
+
+    /// The anchor the secondary's attempt states, where it states one.
+    pub fn secondary_asserted(&self) -> Option<Anchor> {
+        self.secondary.as_deref().and_then(|tested| tested.asserted)
+    }
+
+    /// The session the attempt is taken on.
+    pub const fn role(&self) -> SessionRole {
+        self.role
+    }
+
+    /// The week as its secondary lift's lighter session sees it: that lift's
+    /// attempt, on that session, under its own programme. `None` for a week
+    /// with no secondary.
+    ///
+    /// **The secondary's own assertion, never the primary's.** An asserted
+    /// anchor is a number for one lift, and no evidence about another.
+    #[must_use]
+    pub fn as_secondary(&self) -> Option<Self> {
+        let TestedSecondary { lift, asserted } = self.secondary.as_deref()?;
+        Some(Self {
+            tested: Tested::new(lift.pattern(), lift.exercise(), self.reps()),
+            fills: self.fills.clone(),
+            calendar: self.calendar.clone(),
+            programme: lift.programme().cloned(),
+            asserted: *asserted,
+            role: Secondary::ROLE,
+            secondary: None,
         })
     }
 
@@ -332,6 +419,6 @@ impl Test {
     /// primary's treatment, not a test's.
     #[must_use]
     pub fn is_tested(&self, slot: SlotId, role: SessionRole) -> bool {
-        role == Self::ROLE && self.tested.pattern().slot() == slot
+        role == self.role && self.tested.pattern().slot() == slot
     }
 }

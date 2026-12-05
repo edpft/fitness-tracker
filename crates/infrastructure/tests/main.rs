@@ -69,6 +69,7 @@ mod sbs_cycle;
 mod sbs_prescription;
 mod schedule;
 mod scheduled_mesocycle;
+mod secondary_lift;
 mod sleep;
 mod spreadsheet_files;
 mod standalone_test;

@@ -660,6 +660,9 @@ where
             (None, Some(role)) => (mesocycle.calendar().place_week(date)?, role),
             (None, None) => mesocycle.calendar().place(date)?,
         };
+        // **The lighter session of a week with a secondary lift is that
+        // lift's** (#973): its own slot, chart, maximum and test.
+        let mesocycle = mesocycle.into_session(role);
         let mut ladders = BTreeMap::new();
         for slot in SlotId::ALL {
             let Some(specific) = changes.assisted_by(*slot, role, date) else {
@@ -906,12 +909,15 @@ where
     ) -> Result<Option<Anchor>, PrescriptionError> {
         let mut candidates = Vec::new();
 
+        // Each read through the session that runs this lift (#973), so a
+        // secondary lift's anchor is what its own session measured.
+        let lift = Exercise::Reps(primary);
         if let Some(current) = self
             .ports
             .mesocycles
             .on(on)
             .await?
-            .map(|found| found.mesocycle)
+            .map(|found| found.mesocycle.lifting(lift).into_owned())
         {
             // A week at the front of a sequence states what it ramps toward,
             // whether it stands alone or is the first week of a block.
@@ -928,13 +934,17 @@ where
             .mesocycles
             .preceding(on)
             .await?
-            .map(|found| (found.plan, found.mesocycle))
+            .map(|found| (found.plan, found.mesocycle.lifting(lift).into_owned()))
         {
-            if let Some(asserted) = asserted_by(&before) {
-                candidates.push(asserted);
-            }
-            if let Some(measured) = self.left_behind(&before_plan, &before, consulted).await? {
-                candidates.push(measured);
+            // **Only what the same lift left behind** (#973): a front squat's
+            // maximum is no evidence about a leg press, nor a deadlift's.
+            if before.primary_exercise() == lift {
+                if let Some(asserted) = asserted_by(&before) {
+                    candidates.push(asserted);
+                }
+                if let Some(measured) = self.left_behind(&before_plan, &before, consulted).await? {
+                    candidates.push(measured);
+                }
             }
         }
 
@@ -1865,7 +1875,15 @@ fn primary_slot_item(
             consulted
                 .chart
                 .ok_or(UnderivableReason::NoLadder)
-                .and_then(|chart| sbs_load(chart, role, charted, steps, maximum))
+                .and_then(|chart| {
+                    sbs_load(
+                        chart,
+                        (role, mesocycle.gating_role()),
+                        charted,
+                        steps,
+                        maximum,
+                    )
+                })
         }
         GymMesocycle::Test(test) => test_load(test, consulted, role, inheritance, steps),
         // **Both sessions are the chart's recovery session**, whichever role
@@ -2058,7 +2076,7 @@ fn measuring(mesocycle: &GymMesocycle) -> Span {
 /// alternative is to invent a progression the chart does not state.
 fn sbs_load(
     chart: &SbsChart,
-    role: SessionRole,
+    (role, gating): (SessionRole, Option<SessionRole>),
     week: WeekKind,
     steps: &LoadSteps,
     maximum: Option<Kg>,
@@ -2067,8 +2085,11 @@ fn sbs_load(
         return Err(UnderivableReason::NoLadder);
     };
     // The chart's two days in the order it writes them: the lighter session
-    // first, the repetition-maximum day second.
+    // first, the repetition-maximum day second. **A chart of one day runs it on
+    // the session its cycle gates on** (#973): *DL 1x Int*'s on the heavier,
+    // and *Squat 1x Int*'s, as a secondary lift, on the lighter.
     let session = match role.intensity() {
+        _ if chart.sessions() == 1 && Some(role) == gating => SbsSession::First,
         Relative::Lower => SbsSession::First,
         Relative::Higher => SbsSession::Second,
     };

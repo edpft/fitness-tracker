@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO gym_mesocycle_secondary (\n            mesocycle, pattern, exercise, provider, provided_programme,\n            asserted_grams, asserted_provenance, asserted_from, asserted_failed_grams\n        )\n        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "9d4d60b97696a87d03d956003cdeb14529f33286d1eb58bad73a273c58435219"
+}

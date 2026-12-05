@@ -489,6 +489,7 @@ pub fn authored(start: Date, shape: Shape) -> Result<Authored, MesocycleFixtureE
         primary_exercise: Exercise::Reps(RepsExercise::FrontSquatBarbell),
         week: weekdays()?,
         shape,
+        secondary: None,
     })
 }
 
@@ -605,6 +606,7 @@ pub fn gating_on_a_role_it_never_runs()
                 gating: SessionRole::new(Relative::Higher, Relative::Lower),
                 weeks: 8,
             },
+            secondary: None,
         },
         &[],
     )

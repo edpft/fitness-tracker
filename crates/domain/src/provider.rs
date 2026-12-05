@@ -290,6 +290,16 @@ impl ProvidedFrom {
     pub fn microcycles(&self) -> impl Iterator<Item = u32> + '_ {
         self.microcycles.iter().copied()
     }
+
+    /// The same microcycles of another programme: a secondary lift's, run in
+    /// step with the primary's (#973).
+    #[must_use]
+    pub fn of(&self, programme: ExternalProgramme) -> Self {
+        Self {
+            programme,
+            microcycles: self.microcycles.clone(),
+        }
+    }
 }
 
 impl fmt::Display for ProvidedFrom {

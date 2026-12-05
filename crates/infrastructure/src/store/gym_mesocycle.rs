@@ -41,8 +41,8 @@ use domain::{
     planner::{Discipline, Relative, SessionRole},
     prescription::{
         Anchor, AnchorProvenance, BlockPeriodisation, ByIntensity, Calendar, FillChange,
-        FillChanges, GymMesocycle, Linear, MesocycleId, Progression, Recovery, Sbs, Skip, SlotId,
-        Test, Tested,
+        FillChanges, GymMesocycle, Linear, MesocycleId, Progression, Recovery, Sbs, Secondary,
+        Skip, SlotId, Test, Tested,
         block::EntryTest,
         linear::{Fill, Primary, PrimaryPattern, SlotFills, StaticFill},
     },
@@ -286,6 +286,7 @@ pub(super) async fn in_force(
             }
         };
 
+        let mesocycle = read_secondary(&mut *conn, row.id, mesocycle).await?;
         let changes = read_changes(&mut *conn, row.id).await?;
         mesocycles.push((
             row.plan,
@@ -819,7 +820,114 @@ pub(super) async fn write(
 
     write_fills(tx, id, mesocycle).await?;
     write_calendar(tx, id, mesocycle.calendar()).await?;
+    write_secondary(tx, id, mesocycle).await?;
     Ok(MesocycleId::new(id))
+}
+
+/// The lift the lighter session runs instead of the primary (#973), where
+/// the mesocycle has one.
+async fn write_secondary(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    mesocycle_id: i64,
+    mesocycle: &GymMesocycle,
+) -> Result<(), StoreError> {
+    let Some(secondary) = mesocycle.secondary() else {
+        return Ok(());
+    };
+    let asserted = match mesocycle {
+        GymMesocycle::Test(test) => test.secondary_asserted(),
+        GymMesocycle::Progression(_) | GymMesocycle::Recovery(_) => None,
+    };
+    let pattern = secondary.pattern().as_str();
+    let exercise = secondary.exercise().as_str();
+    let provider = secondary
+        .programme()
+        .map(|programme| programme.provider().to_string());
+    let programme = secondary
+        .programme()
+        .map(|programme| programme.name().to_string());
+    let grams = asserted
+        .map(|anchor| {
+            i64::try_from(anchor.load().as_grams())
+                .map_err(|_| corrupt(&"an anchor larger than the store can hold"))
+        })
+        .transpose()?;
+    let provenance = asserted.map(|anchor| anchor.provenance().as_str());
+    let from = asserted.map(|anchor| anchor.from().to_string());
+    let failed = asserted
+        .and_then(Anchor::failed)
+        .map(|failed| {
+            i64::try_from(failed.as_grams())
+                .map_err(|_| corrupt(&"a failed load larger than the store can hold"))
+        })
+        .transpose()?;
+    sqlx::query!(
+        r#"
+        INSERT INTO gym_mesocycle_secondary (
+            mesocycle, pattern, exercise, provider, provided_programme,
+            asserted_grams, asserted_provenance, asserted_from, asserted_failed_grams
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "#,
+        mesocycle_id,
+        pattern,
+        exercise,
+        provider,
+        programme,
+        grams,
+        provenance,
+        from,
+        failed
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| store_error(&error))?;
+    Ok(())
+}
+
+/// The mesocycle with its secondary lift, where the store holds one.
+///
+/// **The checks run again**, as `rehydrate` runs them: a secondary that does
+/// not fill its slot on the lighter session is a corrupt row.
+async fn read_secondary(
+    conn: &mut SqliteConnection,
+    mesocycle_id: i64,
+    mesocycle: GymMesocycle,
+) -> Result<GymMesocycle, StoreError> {
+    let Some(row) = sqlx::query!(
+        r#"
+        SELECT pattern AS "pattern!: String", exercise AS "exercise!: String",
+               provider AS "provider: String",
+               provided_programme AS "provided_programme: String",
+               asserted_grams AS "asserted_grams: i64",
+               asserted_provenance AS "asserted_provenance: String",
+               asserted_from AS "asserted_from: String",
+               asserted_failed_grams AS "asserted_failed_grams: i64"
+        FROM gym_mesocycle_secondary
+        WHERE mesocycle = ?
+        "#,
+        mesocycle_id
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|error| store_error(&error))?
+    else {
+        return Ok(mesocycle);
+    };
+    let secondary = Secondary::new(
+        PrimaryPattern::try_from(row.pattern).map_err(|error| corrupt(&error))?,
+        exercise_of(&row.exercise)?,
+        programme_of(row.provider, row.provided_programme)?,
+    );
+    let asserted = read_anchor(
+        row.asserted_grams,
+        row.asserted_failed_grams,
+        row.asserted_provenance,
+        row.asserted_from,
+    )?;
+    mesocycle
+        .with_secondary(secondary, asserted)
+        .map_err(|error| corrupt(&error))
 }
 
 /// Which of a published programme's microcycles this mesocycle took, in order.
