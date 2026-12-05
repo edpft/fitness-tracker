@@ -464,6 +464,19 @@ pub fn mesocycle_authored(
         },
         calendar.start(),
     );
+    if let Some(secondary) = mesocycle.secondary() {
+        println!(
+            "  and {}, {} secondary, on the lighter session{}",
+            secondary.exercise(),
+            secondary.pattern(),
+            secondary
+                .programme()
+                .map_or_else(String::new, |programme| format!(
+                    " under {}",
+                    programme.name()
+                )),
+        );
+    }
     if let Some(gating) = mesocycle.gating_role() {
         println!("  gating on the {gating} session");
     }

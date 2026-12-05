@@ -37,6 +37,7 @@ pub mod repmax;
 pub mod rest;
 pub mod sbs;
 pub mod schedule;
+pub mod secondary;
 pub mod seed;
 pub mod shape;
 pub mod steps;
@@ -52,7 +53,7 @@ pub mod workout;
 // `prescription::authored::Shape`, beside the `Authored` it belongs to.
 pub use anchor::{Anchor, AnchorProvenance, InvalidAnchor, UnknownProvenance, in_force};
 pub use attempts::Attempts;
-pub use authored::{Authored, AuthoringError};
+pub use authored::{Authored, AuthoredSecondary, AuthoringError};
 // `block::Block` is reached through `prescription::block::Block`, which is what
 // its own module doc calls it. A group of items in one session is a `Section`
 // (operator, 2026-10-26), which is what freed the word for periodisation.
@@ -80,6 +81,7 @@ pub use sbs::{
     SbsProgramme, SbsProgression, SbsRest, SbsSession, SbsWeek, achieved, advance, maximum_after,
     training_max_share, working_load,
 };
+pub use secondary::Secondary;
 // `SessionRole` is deliberately not re-exported here. It moved to
 // `domain::schedule` on 2026-09-20 (issue #63), because a training slot carries
 // one and both disciplines read it — a role is a fact about the operator's week

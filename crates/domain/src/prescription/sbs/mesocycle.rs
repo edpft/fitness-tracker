@@ -20,6 +20,7 @@ use crate::{
         linear::{Primary, PrimaryPattern, SlotFills},
         mesocycle::{InconsistentMesocycle, check_primary},
         schedule::Calendar,
+        secondary::Secondary,
     },
 };
 
@@ -42,6 +43,10 @@ pub struct Sbs {
     primary: Primary,
     fills: SlotFills,
     calendar: Calendar,
+    /// The lighter session's own lift and programme (#973). Boxed because
+    /// it is rare and a mesocycle is held across every await of a
+    /// prescription.
+    secondary: Option<Box<Secondary>>,
 }
 
 impl Sbs {
@@ -90,6 +95,7 @@ impl Sbs {
             primary,
             fills,
             calendar,
+            secondary: None,
         })
     }
 
@@ -108,7 +114,50 @@ impl Sbs {
             primary: Primary::new(pattern, exercise, GATING),
             fills,
             calendar,
+            secondary: None,
         }
+    }
+
+    /// The same cycle with a secondary lift on its lighter session (#973).
+    ///
+    /// # Errors
+    ///
+    /// [`InconsistentMesocycle`] for a secondary not counted in repetitions,
+    /// one that does not fill its slot on the lighter session, or one that
+    /// follows no programme, which a cycle taken from one cannot run.
+    pub fn with_secondary(self, secondary: Secondary) -> Result<Self, InconsistentMesocycle> {
+        check_primary(
+            secondary.pattern(),
+            secondary.exercise(),
+            &self.fills,
+            Secondary::ROLE,
+        )?;
+        if secondary.programme().is_none() {
+            return Err(InconsistentMesocycle::SecondaryFollowsNoProgramme);
+        }
+        Ok(Self {
+            secondary: Some(Box::new(secondary)),
+            ..self
+        })
+    }
+
+    /// The secondary lift, where the lighter session runs one.
+    pub fn secondary(&self) -> Option<&Secondary> {
+        self.secondary.as_deref()
+    }
+
+    /// The cycle as its secondary lift sees it: that lift as the primary,
+    /// gated on the lighter session, which is the only one it runs. `None`
+    /// for a cycle with no secondary.
+    #[must_use]
+    pub fn as_secondary(&self) -> Option<Self> {
+        let secondary = self.secondary.as_deref()?;
+        Some(Self {
+            primary: Primary::new(secondary.pattern(), secondary.exercise(), Secondary::ROLE),
+            fills: self.fills.clone(),
+            calendar: self.calendar.clone(),
+            secondary: None,
+        })
     }
 
     pub const fn fills(&self) -> &SlotFills {
@@ -131,8 +180,9 @@ impl Sbs {
         self.primary.exercise()
     }
 
-    /// The session whose result moves the maximum. Always [`GATING`].
+    /// The session whose result moves the maximum: [`GATING`], or the
+    /// lighter session in the view from a secondary lift.
     pub const fn gating_role(&self) -> SessionRole {
-        GATING
+        self.primary.gating_role()
     }
 }

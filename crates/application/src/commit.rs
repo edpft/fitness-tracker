@@ -470,12 +470,25 @@ where
                     discipline: Discipline::Gym,
                     at,
                 })?;
+            // **The secondary lift is carried as the primary is** (#973), to
+            // the two shapes that run one: a test week tests it, and a cycle
+            // takes it through its own programme.
+            let shape_takes_secondary =
+                matches!(shape, Shape::Test { .. } | Shape::Provided { .. });
             let answers = Authored {
                 start: at,
                 pattern: before.primary(),
                 primary_exercise: before.primary_exercise(),
                 week,
                 shape,
+                secondary: before
+                    .secondary()
+                    .cloned()
+                    .filter(|_| shape_takes_secondary)
+                    .map(|lift| domain::prescription::AuthoredSecondary {
+                        lift,
+                        asserted: None,
+                    }),
             };
             let skips: Vec<Skip> = answers.window().map_or_else(Vec::new, |(from, until)| {
                 diary

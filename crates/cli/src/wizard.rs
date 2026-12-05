@@ -44,9 +44,9 @@ use domain::{
     // The periodised block, named for what it holds: the plan a duration
     // divides into.
     prescription::{
-        Anchor, AnchorProvenance, Authored, ByIntensity, Calendar, EntryTest, Fill, GymMesocycle,
-        InvalidBlock, LoadSteps, PrimaryPattern, Scales, Section, Skip, SlotFills, SlotId,
-        StaticFill, authored::Shape, block::Block as BlockPlan, rep_max,
+        Anchor, AnchorProvenance, Authored, AuthoredSecondary, ByIntensity, Calendar, EntryTest,
+        Fill, GymMesocycle, InvalidBlock, LoadSteps, PrimaryPattern, Scales, Secondary, Section,
+        Skip, SlotFills, SlotId, StaticFill, authored::Shape, block::Block as BlockPlan, rep_max,
     },
     provider::{ExternalProgramme, ProgrammeName, ProvidedFrom, Provider},
     schedule::Diary,
@@ -159,7 +159,19 @@ fn named(key: &str) -> &str {
 /// A number picks from the list; anything else is read as a vocabulary key, so
 /// an exercise nobody thought to offer is one word rather than an impossibility.
 fn ask_exercise(slot: SlotId, offers: &[(String, Option<usize>)]) -> Result<Exercise, Failure> {
+    ask_exercise_after(slot, &[], offers)
+}
+
+/// As [`ask_exercise`], with lines said under the slot before its offers.
+fn ask_exercise_after(
+    slot: SlotId,
+    said: &[String],
+    offers: &[(String, Option<usize>)],
+) -> Result<Exercise, Failure> {
     println!("\n{slot}");
+    for line in said {
+        println!("  {line}");
+    }
     for (at, (key, performed)) in offers.iter().enumerate() {
         let seen = match performed {
             None => String::new(),
@@ -273,7 +285,43 @@ async fn ask_single(
     slot: SlotId,
     pattern: PrimaryPattern,
     primary: Exercise,
+    secondary: Option<(PrimaryPattern, Exercise)>,
 ) -> Result<Fill<Exercise>, Failure> {
+    // **Each lift fills its own slot on its own session** (#973): the primary
+    // on the heavier, the secondary on the lighter. What is left of the two
+    // lower slots is the other session's accessory, which is what is asked.
+    if let Some((secondary_pattern, lift)) = secondary {
+        let primary_here = slot == pattern.slot();
+        let secondary_here = slot == secondary_pattern.slot();
+        if primary_here || secondary_here {
+            let (lower, higher) = match (primary_here, secondary_here) {
+                (true, true) => {
+                    println!("\n{slot}");
+                    println!("  {} — the secondary, on the lighter session", lift.name());
+                    println!("  {} — the primary, on the heavier", primary.name());
+                    (lift, primary)
+                }
+                (true, false) => {
+                    let said = [
+                        format!("{} — the primary, on the heavier session", primary.name()),
+                        "and on the lighter session, the accessory:".to_owned(),
+                    ];
+                    let offers = offered(history, slot).await?;
+                    (ask_exercise_after(slot, &said, &offers)?, primary)
+                }
+                (false, _) => {
+                    let said = [
+                        format!("{} — the secondary, on the lighter session", lift.name()),
+                        "and on the heavier session, the accessory:".to_owned(),
+                    ];
+                    let offers = offered(history, slot).await?;
+                    (lift, ask_exercise_after(slot, &said, &offers)?)
+                }
+            };
+            return Ok(Fill::Alternating(ByIntensity { lower, higher }));
+        }
+    }
+
     // **The primary pattern's slot is the primary lift.** Authoring refuses a
     // programme that names one exercise as its primary and fills that slot with
     // another, and rightly — the ladder and the slot would be climbing different
@@ -319,31 +367,52 @@ async fn ask_fills(
     history: &(impl ExerciseHistory + Sync),
     pattern: PrimaryPattern,
     primary: Exercise,
+    secondary: Option<(PrimaryPattern, Exercise)>,
 ) -> Result<SlotFills, Failure> {
     Ok(SlotFills {
         plyometric: ask_static(history, SlotId::Plyometric).await?,
         power: ask_static(history, SlotId::Power).await?,
-        knee_dominant: ask_single(history, SlotId::KneeDominant, pattern, primary).await?,
-        upper_push: ask_single(history, SlotId::UpperPush, pattern, primary).await?,
-        upper_pull: ask_single(history, SlotId::UpperPull, pattern, primary).await?,
-        hip_dominant: ask_single(history, SlotId::HipDominant, pattern, primary).await?,
-        biceps: ask_single(history, SlotId::Biceps, pattern, primary).await?,
-        triceps: ask_single(history, SlotId::Triceps, pattern, primary).await?,
-        wrist_flexion: ask_single(history, SlotId::WristFlexion, pattern, primary).await?,
-        wrist_extension: ask_single(history, SlotId::WristExtension, pattern, primary).await?,
-        core: ask_single(history, SlotId::Core, pattern, primary).await?,
-        handstand_hold: ask_single(history, SlotId::HandstandHold, pattern, primary).await?,
-        dead_hang: ask_single(history, SlotId::DeadHang, pattern, primary).await?,
-        hip_flexor_stretch: ask_single(history, SlotId::HipFlexorStretch, pattern, primary).await?,
+        knee_dominant: ask_single(history, SlotId::KneeDominant, pattern, primary, secondary)
+            .await?,
+        upper_push: ask_single(history, SlotId::UpperPush, pattern, primary, secondary).await?,
+        upper_pull: ask_single(history, SlotId::UpperPull, pattern, primary, secondary).await?,
+        hip_dominant: ask_single(history, SlotId::HipDominant, pattern, primary, secondary).await?,
+        biceps: ask_single(history, SlotId::Biceps, pattern, primary, secondary).await?,
+        triceps: ask_single(history, SlotId::Triceps, pattern, primary, secondary).await?,
+        wrist_flexion: ask_single(history, SlotId::WristFlexion, pattern, primary, secondary)
+            .await?,
+        wrist_extension: ask_single(history, SlotId::WristExtension, pattern, primary, secondary)
+            .await?,
+        core: ask_single(history, SlotId::Core, pattern, primary, secondary).await?,
+        handstand_hold: ask_single(history, SlotId::HandstandHold, pattern, primary, secondary)
+            .await?,
+        dead_hang: ask_single(history, SlotId::DeadHang, pattern, primary, secondary).await?,
+        hip_flexor_stretch: ask_single(
+            history,
+            SlotId::HipFlexorStretch,
+            pattern,
+            primary,
+            secondary,
+        )
+        .await?,
         hip_external_rotator_stretch: ask_single(
             history,
             SlotId::HipExternalRotatorStretch,
             pattern,
             primary,
+            secondary,
         )
         .await?,
-        hamstring_stretch: ask_single(history, SlotId::HamstringStretch, pattern, primary).await?,
-        groin_stretch: ask_single(history, SlotId::GroinStretch, pattern, primary).await?,
+        hamstring_stretch: ask_single(
+            history,
+            SlotId::HamstringStretch,
+            pattern,
+            primary,
+            secondary,
+        )
+        .await?,
+        groin_stretch: ask_single(history, SlotId::GroinStretch, pattern, primary, secondary)
+            .await?,
     })
 }
 
@@ -906,6 +975,44 @@ async fn ask_test(
         None
     };
 
+    let secondary = match ask_secondary(common.pattern)? {
+        None => None,
+        Some((pattern, lift)) => {
+            let best = best_of(
+                history,
+                lift,
+                parameters.scales.for_exercise(Exercise::Reps(lift)),
+            )
+            .await?;
+            println!("\nwhat should the {} test aim at?", lift.name());
+            if let Some(best) = best.as_ref() {
+                println!("  {}", best.describe(lift.name()));
+            }
+            // A lift's first test has nothing behind it to read, so this is
+            // asked where the primary's could be deferred.
+            let typed = ask("  what should it aim at? [what the record says] ")?;
+            let asserted = if typed.is_empty() {
+                None
+            } else {
+                Some(anchor(
+                    declared_load(&typed).map_err(usage)?,
+                    common.start,
+                    AnchorProvenance::Asserted,
+                )?)
+            };
+            let programme = if given {
+                println!("\nwhose test week it is for the {}", lift.name());
+                Some(ask_programme()?)
+            } else {
+                None
+            };
+            Some(AuthoredSecondary {
+                lift: Secondary::new(pattern, Exercise::Reps(lift), programme),
+                asserted,
+            })
+        }
+    };
+
     Ok((
         common.plan,
         Authored {
@@ -918,6 +1025,7 @@ async fn ask_test(
                 programme,
                 asserted,
             },
+            secondary,
         },
     ))
 }
@@ -1015,6 +1123,28 @@ fn ask_climb(climbing: Climbing, diary: &Diary) -> Result<(PlanName, Authored), 
         }
     };
 
+    // **Only a provided cycle takes a secondary lift**, under a programme of
+    // its own: spring 2027's leg press follows *Squat 1x Int* beside the
+    // deadlift's *DL 1x Int* (#973).
+    let secondary = if matches!(climbing, Climbing::Sbs) {
+        match ask_secondary(common.pattern)? {
+            None => None,
+            Some((pattern, secondary)) => {
+                println!("\nthe programme the {} follows", secondary.name());
+                Some(AuthoredSecondary {
+                    lift: Secondary::new(
+                        pattern,
+                        Exercise::Reps(secondary),
+                        Some(ask_programme()?),
+                    ),
+                    asserted: None,
+                })
+            }
+        }
+    } else {
+        None
+    };
+
     Ok((
         common.plan,
         Authored {
@@ -1023,8 +1153,47 @@ fn ask_climb(climbing: Climbing, diary: &Diary) -> Result<(PlanName, Authored), 
             primary_exercise: Exercise::Reps(lift),
             week: common.week,
             shape,
+            secondary,
         },
     ))
+}
+
+/// The secondary lift, where the lighter session runs one (#973).
+///
+/// **Its pattern defaults to the other one**: the week's two sessions are
+/// ordinarily a hinge and a squat pattern, and the primary is the more taxing.
+fn ask_secondary(
+    primary: PrimaryPattern,
+) -> Result<Option<(PrimaryPattern, RepsExercise)>, Failure> {
+    let runs = ask_until(
+        "\n  does the lighter session run a secondary lift? [y/N] ",
+        yes_or_no,
+    )?;
+    if !runs {
+        return Ok(None);
+    }
+    let other = PATTERNS
+        .iter()
+        .position(|(pattern, _)| *pattern != primary)
+        .unwrap_or(0);
+    println!("\nwhich pattern is the secondary?");
+    for (at, (_, name)) in PATTERNS.iter().enumerate() {
+        println!("  {}. {name}", at + 1);
+    }
+    let pattern = ask_until(&format!("  which? [{}] ", other + 1), |typed| {
+        let number = if typed.is_empty() {
+            other + 1
+        } else {
+            typed
+                .parse::<usize>()
+                .map_err(|_| format!("{typed:?} is neither of the two"))?
+        };
+        PATTERNS
+            .get(number.wrapping_sub(1))
+            .map(|(pattern, _)| *pattern)
+            .ok_or_else(|| format!("there is no {number} on the list"))
+    })?;
+    Ok(Some((pattern, ask_lift("lighter session", pattern)?)))
 }
 
 /// Ask, and author.
@@ -1067,7 +1236,17 @@ pub async fn add(store: &Store, zone: &OperatorZone) -> Result<(), Failure> {
     println!("\nAnd the slots. A number picks from the list; anything else is read");
     println!("as an exercise, so something you have never done is one word away.");
 
-    let fills = ask_fills(&history, answers.pattern, answers.primary_exercise).await?;
+    let secondary = answers
+        .secondary
+        .as_ref()
+        .map(|secondary| (secondary.lift.pattern(), secondary.lift.exercise()));
+    let fills = ask_fills(
+        &history,
+        answers.pattern,
+        answers.primary_exercise,
+        secondary,
+    )
+    .await?;
 
     // **The days the gym loses, worked out here and recorded.** The schedule
     // knows when there is room to train and which slots are the gym's; the
@@ -1267,7 +1446,7 @@ pub async fn gym_side(
 
     println!("\nAnd the slots. A number picks from the list; anything else is read");
     println!("as an exercise, so something you have never done is one word away.");
-    let fills = ask_fills(&history, pattern, Exercise::Reps(lift)).await?;
+    let fills = ask_fills(&history, pattern, Exercise::Reps(lift), None).await?;
 
     let scale = parameters.scales.for_exercise(Exercise::Reps(lift));
     let best = best_of(&history, lift, scale).await?;
@@ -1296,6 +1475,7 @@ pub async fn gym_side(
             primary_exercise: Exercise::Reps(lift),
             week: week.clone(),
             shape,
+            secondary: None,
         };
         let skips = interruptions(&diary, &answers);
         mesocycles.push(
