@@ -347,6 +347,7 @@ keyed! {
     /// a prescription slot and a movement may share a name has not been put to
     /// him.
     Movement, UnknownMovement {
+        AbWheel => "ab-wheel",
         AirBike => "air-bike",
         BackExtension => "back-extension",
         BenchPress => "bench-press",
@@ -520,6 +521,7 @@ macro_rules! vocabulary {
 vocabulary! {
     /// Exercises counted in repetitions. Most of them.
     RepsExercise {
+        AbWheel => "ab-wheel", Bodyweight, AbWheel, "Ab Wheel",
         AboveAndBelowTheKneePauseSnatch => "above-and-below-the-knee-pause-snatch", Barbell, Snatch, "Above and Below the Knee Pause Snatch (Barbell)",
         BackExtensionHyperextension => "back-extension-hyperextension", Bodyweight, BackExtension, "Back Extension (Hyperextension Bench)",
         BackExtensionMachine => "back-extension-machine", Machine, BackExtension, "Back Extension (Machine)",
