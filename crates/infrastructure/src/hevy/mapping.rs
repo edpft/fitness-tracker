@@ -391,6 +391,7 @@ pub fn lookup(template_id: &str) -> Option<Mapped> {
             RepsExercise::SnatchGripBehindTheNeckPress,
             LoadReading::Absolute,
         ), // Snatch-Grip Behind The Neck Press (4)
+        "99D5F10E" => reps(RepsExercise::AbWheel, LoadReading::Absolute),       // Ab Wheel (3)
         "BD0AD077" => reps(RepsExercise::BirdDog, LoadReading::Absolute),       // Bird Dog (3)
         "86B00DDE" => reps(RepsExercise::BurpeeOverTheBar, LoadReading::Absolute), // Burpee Over the Bar (3)
         "9DCE2D64" => reps(RepsExercise::ButterflyPecDeck, LoadReading::Absolute), // Butterfly (Pec Deck) (3)
@@ -496,7 +497,7 @@ pub fn lookup(template_id: &str) -> Option<Mapped> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LoadReading, lookup};
+    use super::{Exercise, LoadReading, RepsExercise, lookup};
 
     /// Band *resistance* and band *assistance* are different things, and the
     /// difference is which direction the band pulls.
@@ -594,6 +595,15 @@ mod tests {
         let carry = lookup("50C613D0").expect("Farmers Walk is mapped");
         assert_eq!(running.exercise.measure(), "distance");
         assert_eq!(carry.exercise.measure(), "distance");
+    }
+
+    /// An exercise of its own, not a stand-in for another core exercise
+    /// (operator, 2026-12-05), first performed on 2026-12-04.
+    #[test]
+    fn the_ab_wheel_is_an_exercise_of_its_own() {
+        let ab_wheel = lookup("99D5F10E").expect("Ab Wheel is mapped");
+        assert_eq!(ab_wheel.exercise, Exercise::Reps(RepsExercise::AbWheel));
+        assert_eq!(ab_wheel.load, LoadReading::Absolute);
     }
 
     #[test]

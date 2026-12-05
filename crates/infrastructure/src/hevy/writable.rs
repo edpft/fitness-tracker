@@ -173,6 +173,10 @@ const NOT_IN_HEVY: Writable = Writable {
 const fn writable(exercise: Exercise) -> Writable {
     match exercise {
         Exercise::Reps(exercise) => match exercise {
+            RepsExercise::AbWheel => Writable {
+                added: Some("99D5F10E"),
+                assisted: None,
+            }, // Ab Wheel
             RepsExercise::AboveAndBelowTheKneePauseSnatch => Writable {
                 added: Some("35747eea-14d4-4833-bb09-24ecf70a0896"),
                 assisted: None,
