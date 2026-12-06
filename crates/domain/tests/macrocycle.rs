@@ -186,11 +186,11 @@ fn tests_on_28_september_select_seven_of_peaks_eight_in_november() {
     );
 }
 
-/// **A selection replaces holding weeks, not a lone test week** (#746). After
-/// Build, a test week and then whole mesocycles is kept; whole mesocycles only
-/// after holding weeks give way to a selection of Peak.
+/// **A hold is needed in term only for an entry test not yet had** (#970).
+/// After Build, whole mesocycles are taken where they fill the term exactly,
+/// and otherwise a selection of Peak, of fewer weeks than it publishes or more.
 #[test]
-fn a_selection_replaces_holding_weeks_but_not_a_test_week() {
+fn after_build_the_term_is_peak_whole_or_selected() {
     let autumn = autumn_2026().expect("autumn 2026");
     let chain = Chain::BuildThenPeak;
     let after_build = |start| autumn.next(chain, Some(Cycling::Build), start);
@@ -202,16 +202,50 @@ fn a_selection_replaces_holding_weeks_but_not_a_test_week() {
     };
 
     assert_eq!(
+        after_build(date(2026, 10, 12)),
+        peak(10),
+        "ten weeks: Peak, two weeks doubled"
+    );
+    assert_eq!(
         after_build(date(2026, 10, 19)),
+        peak(9),
+        "nine weeks: Peak, a week doubled, rather than Peak 1, a test week and Build"
+    );
+    assert_eq!(
+        after_build(date(2026, 10, 26)),
         Some(Concurrent::progressing(Cycling::Peak1)),
-        "nine weeks: Peak 1, a test week, then Build"
+        "eight weeks: Peak 1 and Peak 2, as published"
     );
     assert_eq!(after_build(date(2026, 11, 2)), peak(7), "seven weeks");
     assert_eq!(after_build(date(2026, 11, 9)), peak(6), "six weeks");
     assert_eq!(
         after_build(date(2026, 11, 16)),
-        Some(Concurrent::hold(0)),
-        "five weeks: a test week, then Build"
+        peak(5),
+        "five weeks: Peak, rather than a test week and Build"
+    );
+}
+
+/// **After a test week, the chain still opens with Build**, and a selection of
+/// Peak fills what Build leaves rather than standing in for both.
+#[test]
+fn after_a_test_week_build_comes_before_a_selection() {
+    let autumn = autumn_2026().expect("autumn 2026");
+    let tested = Some(Cycling::Hold { holding: 0 });
+    assert_eq!(
+        autumn.next(Chain::BuildThenPeak, tested, date(2026, 10, 19)),
+        Some(Concurrent::progressing(Cycling::Build)),
+        "nine weeks: Build, then five of Peak"
+    );
+    assert_eq!(
+        autumn.following(
+            Chain::BuildThenPeak,
+            Concurrent::progressing(Cycling::Build),
+            date(2026, 10, 19)
+        ),
+        Some(Cycling::Selection {
+            of: Whole::Peak,
+            weeks: 5
+        })
     );
 }
 

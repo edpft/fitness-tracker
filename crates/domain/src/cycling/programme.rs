@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use crate::{
     cycling::{
         CyclingSession, RideVenue,
-        shape::{Answer, PublishedProgramme, partition},
+        shape::{Answer, PublishedProgramme},
     },
     provider::{ExternalProgramme, MesocycleProvider},
     sequence::NonEmpty,
@@ -83,31 +83,52 @@ impl CyclingProgramme {
         })
     }
 
-    /// `weeks` of the whole programme, as one mesocycle (#732).
+    /// `weeks` of the whole programme, as one answer (#732, #970).
     ///
     /// **Chosen across the programme's own mesocycles**, where
     /// [`MesocycleProvider::mesocycles`] asks each separately: after a lost week
-    /// starts it again, the weeks left in the term are more than one of its
-    /// halves holds. The operator, 2026-11-09, on six weeks of Peak's eight with
-    /// one trough rather than two: what is chosen must split as one mesocycle,
-    /// so the trough between the halves goes and only the last remains.
+    /// starts it again, the weeks left in the term are not what one of its
+    /// halves holds. Its deloads fall where the closest composition puts them:
+    /// the operator, 2026-12-06, *"9 weeks from 8 is really 4 weeks from 4 plus
+    /// 5 weeks from 4. I don't think we necessarily have to drop the deload."*
+    ///
+    /// **No mesocycle changed twice before each is changed once**, then the
+    /// closest composition. The operator, the same day: *"Ideally, we make no
+    /// changes, if we have to, we make 1 change from 1 mesocycle, then 1 change
+    /// from each mesocycle."* So ten weeks of Peak double a week of each half,
+    /// where composition alone doubled two of Peak 2.
     #[must_use]
     pub fn selection(&self, weeks: usize, sessions: usize) -> Option<Answer> {
         let whole = self.grid.microcycles();
+        let mesocycles = self.grid.mesocycles();
         self.grid
             .answer(&whole, weeks, sessions)
             .into_iter()
-            .find(|answer| {
-                let scores: Vec<f64> = answer
-                    .microcycles
-                    .iter()
-                    .map(|microcycle| self.grid.profile(&[*microcycle], &answer.sessions).tss())
-                    .collect();
-                matches!(partition(&scores).as_slice(), [one] if *one == (0..scores.len()))
-            })
+            .filter(|answer| self.tests_once(&whole, answer))
+            .min_by_key(|answer| changes(&mesocycles, answer))
     }
 
-    /// Its first deload, as [`partition`] finds its mesocycles: the last
+    /// Whether an answer rides each week of `fitted` holding an FTP test once,
+    /// with the test in it (#970): a programme that tests ends in its test
+    /// however it is fitted, and never tests twice running.
+    fn tests_once(&self, fitted: &[u32], answer: &Answer) -> bool {
+        let sessions = self.grid.sessions();
+        let testing: Vec<u32> = fitted
+            .iter()
+            .copied()
+            .filter(|microcycle| self.measures(*microcycle, &sessions))
+            .collect();
+        testing.iter().all(|microcycle| {
+            let ridden: Vec<&super::shape::Week> = answer
+                .weeks
+                .iter()
+                .filter(|week| week.microcycle == *microcycle)
+                .collect();
+            matches!(ridden.as_slice(), [once] if self.measures(*microcycle, &once.sessions))
+        })
+    }
+
+    /// Its first deload, as [`partition`](super::shape::partition) finds its mesocycles: the last
     /// microcycle of the first.
     fn first_deload(&self) -> Option<u32> {
         self.grid.mesocycles().first()?.last().copied()
@@ -133,6 +154,29 @@ impl CyclingProgramme {
     }
 }
 
+/// How many weeks an answer drops or doubles in each of `mesocycles`, most
+/// first: compared in order, the least is the most even spread (#970).
+fn changes(mesocycles: &[Vec<u32>], answer: &Answer) -> Vec<usize> {
+    let mut each: Vec<usize> = mesocycles
+        .iter()
+        .map(|mesocycle| {
+            mesocycle
+                .iter()
+                .map(|microcycle| {
+                    answer
+                        .weeks
+                        .iter()
+                        .filter(|week| week.microcycle == *microcycle)
+                        .count()
+                        .abs_diff(1)
+                })
+                .sum()
+        })
+        .collect();
+    each.sort_unstable_by(|a, b| b.cmp(a));
+    each
+}
+
 impl MesocycleProvider for CyclingProgramme {
     type Week = ProvidedWeek;
     type Mesocycle = Offered;
@@ -141,7 +185,7 @@ impl MesocycleProvider for CyclingProgramme {
         &self.from
     }
 
-    /// Each of its mesocycles, as [`partition`] splits it, and what each
+    /// Each of its mesocycles, as [`partition`](super::shape::partition) splits it, and what each
     /// answers when asked for `weeks` of `sessions`.
     fn mesocycles(&self, weeks: usize, sessions: usize) -> Vec<Offered> {
         self.grid
@@ -155,7 +199,7 @@ impl MesocycleProvider for CyclingProgramme {
                     .grid
                     .answer(&mesocycle, weeks, sessions)
                     .into_iter()
-                    .next(),
+                    .find(|answer| self.tests_once(&mesocycle, answer)),
             })
             .collect()
     }

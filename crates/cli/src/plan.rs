@@ -37,7 +37,7 @@ use application::{
 };
 use configurator::{access::Peloton, store::Store};
 use domain::{
-    cycling::{Answer, CyclingMesocycle, CyclingProgramme, CyclingProvenance, ProvidedWeek},
+    cycling::{Answer, CyclingMesocycle, CyclingProgramme, CyclingProvenance, ProvidedWeek, Week},
     gym::exercise::RepsExercise,
     macrocycle::PROGRESSIONS,
     normalised::OperatorZone,
@@ -298,12 +298,10 @@ async fn fetch(
 fn build(
     start: Date,
     read: &CyclingProgramme,
-    microcycles: &[u32],
-    sessions: &[u32],
+    weeks: &[Week],
     riding_days: &[Weekday],
 ) -> Result<CyclingMesocycle, Failure> {
-    published::build(start, read, microcycles, sessions, riding_days)
-        .map_err(|error| failed(&error))
+    published::build(start, read, weeks, riding_days).map_err(|error| failed(&error))
 }
 
 /// Why a mesocycle would not build, as the wizard reports it.
@@ -457,14 +455,8 @@ fn laid_out(
     }
     for one in taken {
         let Some(answer) = &one.answer else { continue };
-        mesocycles.push(build(
-            at,
-            one.from,
-            &answer.microcycles,
-            &answer.sessions,
-            riding_days,
-        )?);
-        at = week_after(at, answer.microcycles.len())?;
+        mesocycles.push(build(at, one.from, &answer.weeks, riding_days)?);
+        at = week_after(at, answer.weeks.len())?;
     }
 
     Ok(mesocycles)
@@ -515,27 +507,28 @@ fn report(
     microcycles: usize,
 ) {
     println!("\nwhat each cycling mesocycle answers\n");
+    let wide = offered
+        .iter()
+        .filter_map(|one| one.answer.as_ref())
+        .map(|answer| described(answer).chars().count() + 2)
+        .fold(18, usize::max);
     println!(
-        "  {:<26}{:<10}{:<18}{:>7}{:>8}",
+        "  {:<26}{:<10}{:<wide$}{:>7}{:>8}",
         "mesocycle", "own", "answers", "compos", "span"
     );
     for one in offered {
         let own = format!("{} × 3", one.own);
         match &one.answer {
             Some(answer) => println!(
-                "  {:<26}{own:<10}{:<18}{:>7.1}{:>8}",
+                "  {:<26}{own:<10}{:<wide$}{:>7.1}{:>8}",
                 one.name,
-                format!(
-                    "µ{} by {}",
-                    join(&answer.microcycles, "-"),
-                    join(&answer.sessions, "+")
-                ),
+                described(answer),
                 answer.composition,
                 answer
                     .span
                     .map_or_else(|| "—".to_owned(), |ratio| format!("{ratio:.2}×")),
             ),
-            None => println!("  {:<26}{own:<10}{:<18}", one.name, "nothing"),
+            None => println!("  {:<26}{own:<10}{:<wide$}", one.name, "nothing"),
         }
     }
 
@@ -552,7 +545,7 @@ fn report(
     let usable: Vec<&Offered> = offered.iter().filter(|one| one.answer.is_some()).collect();
     for (cycle, one) in usable.iter().take(3).enumerate() {
         let Some(answer) = &one.answer else { continue };
-        for index in 0..answer.microcycles.len() {
+        for (index, week) in answer.weeks.iter().enumerate() {
             let ordinal = cycle * sbs::WEEKS as usize + index + 1;
             let date =
                 start.saturating_add(jiff::Span::new().weeks(i64::try_from(ordinal).unwrap_or(0)));
@@ -577,8 +570,7 @@ fn report(
             // both numbers since 0024 — `ordinal` ours, `published_ordinal`
             // theirs — and this printed the wrong one until 2026-09-07. What
             // they answer is the table above, which still names them.
-            let ridden = answer.microcycles.get(index).copied().unwrap_or_default();
-            let riding = if one.from.measures(ridden, &answer.sessions) {
+            let riding = if one.from.measures(week.microcycle, &week.sessions) {
                 format!("{} µ{within} — the FTP test", one.name)
             } else {
                 format!("{} µ{within}", one.name)
@@ -593,6 +585,33 @@ fn report(
              will not line up"
         );
     }
+}
+
+/// An answer as its microcycles and the sessions they take: `µ1-2-3-3 by 1+3`,
+/// and `, µ3 again by 2+3` for a doubled week that takes others.
+fn described(answer: &Answer) -> String {
+    let microcycles: Vec<u32> = answer.microcycles().collect();
+    let Some(first) = answer.weeks.first() else {
+        return "nothing".to_owned();
+    };
+    let again = answer
+        .weeks
+        .iter()
+        .filter(|week| week.sessions != first.sessions)
+        .map(|week| {
+            format!(
+                ", µ{} again by {}",
+                week.microcycle,
+                join(&week.sessions, "+")
+            )
+        });
+    std::iter::once(format!(
+        "µ{} by {}",
+        join(&microcycles, "-"),
+        join(&first.sessions, "+")
+    ))
+    .chain(again)
+    .collect()
 }
 
 fn join(items: &[u32], between: &str) -> String {

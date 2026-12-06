@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use domain::{
     cycling::{
         CyclingMesocycle, CyclingMicrocycle, CyclingProgramme, CyclingProvenance, PlannedRide,
-        ProvidedWeek, PublishedCell, SessionPosition, UnreadableSession,
+        ProvidedWeek, PublishedCell, SessionPosition, UnreadableSession, Week,
     },
     planner::{Relative, SessionRole},
     provider::PublishedAt,
@@ -54,7 +54,7 @@ fn unbuildable(error: &impl std::fmt::Display) -> BuildError {
 /// **Both axes are renumbered from one and both keep their provenance.** An
 /// answer of µ1-2-4-5 by sessions 1+3 authors four microcycles of two rides, and
 /// each says which published microcycle and which published session it came
-/// from. The operator rides a first and a second session in the week; that they
+/// from. A doubled week is two microcycles that say the same. The operator rides a first and a second session in the week; that they
 /// are the published first and third is a fact about where they were taken from,
 /// not what to call them.
 ///
@@ -78,12 +78,15 @@ fn unbuildable(error: &impl std::fmt::Display) -> BuildError {
 pub fn build(
     start: Date,
     read: &CyclingProgramme,
-    microcycles: &[u32],
-    sessions: &[u32],
+    chosen: &[Week],
     riding_days: &[Weekday],
 ) -> Result<CyclingMesocycle, BuildError> {
-    let mut weeks = Vec::with_capacity(microcycles.len());
-    for number in microcycles {
+    let mut weeks = Vec::with_capacity(chosen.len());
+    for Week {
+        microcycle: number,
+        sessions,
+    } in chosen
+    {
         let mut week = Vec::with_capacity(sessions.len());
         for session in sessions {
             let cell = read.cells.get(&(*number, *session)).ok_or_else(|| {
