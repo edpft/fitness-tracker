@@ -542,31 +542,34 @@ impl Macrocycle {
     /// (#742), which is written nowhere either.
     ///
     /// `previous` is the last cycling mesocycle of this macrocycle, `None` at
-    /// its start. In order:
+    /// its start. In order, the first that leaves a way to end the term in a
+    /// peak without holding:
     ///
     /// 1. the next of the chain after `previous`;
-    /// 2. a mesocycle the chain can start from (Base 1, Build, Peak 1);
-    /// 3. Build, the one mesocycle that can end a term on its own;
-    /// 4. a hold, as short as leaves a piece of the chain filling the rest of
+    /// 2. a selection of the whole programme the chain continues into;
+    /// 3. a mesocycle the chain can start from (Base 1, Build, Peak 1), or
+    ///    Build, the one mesocycle that can end a term on its own;
+    /// 4. a selection of the first whole programme of the chain, after a
+    ///    mesocycle that is not the chain's own;
+    /// 5. 1 or 3 where the term may hold after it;
+    /// 6. a hold, as short as leaves a piece of the chain filling the rest of
     ///    the term exactly — which is the longest piece that fits;
-    /// 5. otherwise the shortest hold after which the term can still end in a
+    /// 7. otherwise the shortest hold after which the term can still end in a
     ///    peak some other way;
-    /// 6. otherwise a hold to the end of term.
+    /// 8. otherwise a hold to the end of term.
     ///
-    /// **A selection replaces holding weeks, not a lone test week** (#746):
-    /// where 4–6 hold for a week or more, the rest of the term is instead a
-    /// selection of the whole programme the chain continues into, if it
-    /// publishes more weeks than are left. The operator, 2026-12-01: *"select
-    /// n microcycles from a mesocycle in the same way we select n sessions
-    /// from a microcycle."* A test week and then whole mesocycles is kept, as
-    /// the programme its author wrote.
+    /// **A hold is needed in term only for an entry test not yet had** (#970).
+    /// A selection drops or doubles weeks of a programme to fit the weeks left
+    /// (the operator, 2026-12-06: *"a mesocycle should be able to scale up and
+    /// scale down by removing or doubling weeks"*). Whole mesocycles that fill the rest of the term exactly are still taken
+    /// first, as the programme its author wrote.
     ///
     /// **The chain's surplus weeks go into the hold before it**, so a term
     /// with fifteen weeks and a twelve-week chain holds for two and tests in
     /// the third, rather than testing at once and finding room for the rest
     /// somewhere in the middle.
     ///
-    /// Each of 1–3 is taken only if it may follow `previous` and the term can
+    /// Each of 1–5 is taken only if it may follow `previous` and the term can
     /// still end in a peak after it, on the last day of term: before the
     /// holiday, never across it.
     ///
@@ -586,15 +589,29 @@ impl Macrocycle {
         }
 
         let continuing = previous.and_then(|previous| chain.after(previous));
-        let entries = chain
-            .mesocycles()
-            .into_iter()
-            .filter(|one| matches!(one, Cycling::Base1 | Cycling::Build | Cycling::Peak1));
+        let fits = |one: &Cycling, holding: Holding| {
+            one.may_follow(previous) && reaches_a_peak(chain, *one, weeks, holding)
+        };
+        let entries = || {
+            chain
+                .mesocycles()
+                .into_iter()
+                .filter(|one| matches!(one, Cycling::Base1 | Cycling::Build | Cycling::Peak1))
+                .chain(std::iter::once(Cycling::Build))
+        };
+        let selected = selection(chain, previous, weeks);
+
         let progressing = continuing
-            .into_iter()
-            .chain(entries)
-            .chain(std::iter::once(Cycling::Build))
-            .find(|one| one.may_follow(previous) && reaches_a_peak(chain, *one, weeks));
+            .filter(|one| fits(one, Holding::Never))
+            .or_else(|| continuing.and(selected))
+            .or_else(|| entries().find(|one| fits(one, Holding::Never)))
+            .or(selected)
+            .or_else(|| {
+                continuing
+                    .into_iter()
+                    .chain(entries())
+                    .find(|one| fits(one, Holding::Allowed))
+            });
         if let Some(cycling) = progressing {
             return Some(Concurrent::progressing(cycling));
         }
@@ -603,15 +620,15 @@ impl Macrocycle {
             .find(|holding| chain.fills(weeks.saturating_sub(holding.saturating_add(1))))
             .or_else(|| {
                 (0..weeks).find(|holding| {
-                    reaches_a_peak(chain, Cycling::Hold { holding: *holding }, weeks)
+                    reaches_a_peak(
+                        chain,
+                        Cycling::Hold { holding: *holding },
+                        weeks,
+                        Holding::Allowed,
+                    )
                 })
             })
             .unwrap_or_else(|| weeks.saturating_sub(1));
-        if holding > 0
-            && let Some(selection) = selection(chain, previous, weeks)
-        {
-            return Some(Concurrent::progressing(selection));
-        }
         Some(Concurrent::hold(holding))
     }
 
@@ -631,13 +648,24 @@ impl Macrocycle {
 
 /// A selection of the whole programme the chain continues into after
 /// `previous`, filling the `weeks` left: `None` where there is no such
-/// programme, it may not follow `previous`, or it publishes no more weeks
-/// than are left.
+/// programme, it may not follow `previous`, or the weeks left are fewer than
+/// [`SHORTEST_SELECTION`] or more than doubling every week would ride.
 fn selection(chain: Chain, previous: Option<Cycling>, weeks: u32) -> Option<Cycling> {
     let of = chain.whole_after(previous)?;
     let selection = Cycling::Selection { of, weeks };
-    ((SHORTEST_SELECTION..of.weeks()).contains(&weeks) && selection.may_follow(previous))
-        .then_some(selection)
+    ((SHORTEST_SELECTION..=of.weeks().saturating_mul(2)).contains(&weeks)
+        && selection.may_follow(previous))
+    .then_some(selection)
+}
+
+/// Whether the rest of a term may hold before it ends in a peak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holding {
+    /// Only where nothing else fits: a hold is what both disciplines do when
+    /// no pair does.
+    Allowed,
+    /// Whole mesocycles and selections only.
+    Never,
 }
 
 /// Whole weeks from one Monday to another, `None` if `to` is before `from`.
@@ -651,22 +679,37 @@ fn weeks_between(from: Date, to: Date) -> Option<u32> {
 ///
 /// **Searched, never stored.** Only the first mesocycle is ever committed, so
 /// this asks whether *some* way to finish exists and forgets which.
-fn reaches_a_peak(chain: Chain, first: Cycling, weeks: u32) -> bool {
+///
+/// **A selection only continues the chain.** After a hold, the first whole
+/// programme of the chain may already have been run: after Base 1, Base 2 and
+/// a test week, two weeks of Base again is not a way to end the term.
+fn reaches_a_peak(chain: Chain, first: Cycling, weeks: u32, holding: Holding) -> bool {
     let Some(left) = weeks.checked_sub(first.weeks()) else {
         return false;
     };
     if left == 0 {
         return first.competitive();
     }
-    let chained = chain.mesocycles();
-    let candidates = chained
+    let holds = match holding {
+        Holding::Allowed => 0..left,
+        Holding::Never => 0..0,
+    };
+    let candidates = chain
+        .mesocycles()
         .into_iter()
         .chain(std::iter::once(Cycling::Build))
-        .chain((0..left).map(|holding| Cycling::Hold { holding }));
+        .chain(
+            chain
+                .mesocycles()
+                .contains(&first)
+                .then(|| selection(chain, Some(first), left))
+                .flatten(),
+        )
+        .chain(holds.map(|holding| Cycling::Hold { holding }));
     // Two holds in a row are one longer hold, which is already a candidate.
     let after_hold = matches!(first, Cycling::Hold { .. });
     candidates
         .filter(|next| !(after_hold && matches!(next, Cycling::Hold { .. })))
         .filter(|next| next.may_follow(Some(first)))
-        .any(|next| reaches_a_peak(chain, next, left))
+        .any(|next| reaches_a_peak(chain, next, left, holding))
 }

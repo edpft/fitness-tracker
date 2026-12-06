@@ -280,3 +280,113 @@ fn squat_two_times_int_gives_a_cycle_ending_on_its_test() {
     assert!(weeks(5).is_empty());
     assert!(weeks(0).is_empty());
 }
+
+/// Two mesocycles of three rising weeks and a deload, the second ending in
+/// the FTP test, as Peak publishes it.
+fn peak_like() -> Fallible<CyclingProgramme> {
+    cycling(
+        "Peak Your Power Zones",
+        &[
+            [3000, 3600, 4200],
+            [3300, 3900, 4500],
+            [3600, 4200, 4800],
+            [1800, 2700, 3000],
+            [3300, 3900, 4500],
+            [3600, 4200, 4800],
+            [3900, 4500, 5100],
+            [1800, 2700, 0],
+        ],
+        Some(8),
+        true,
+    )
+}
+
+/// How many times each of weeks one to eight is ridden.
+fn runs(ridden: &[u32]) -> Vec<usize> {
+    (1..=8)
+        .map(|week| ridden.iter().filter(|one| **one == week).count())
+        .collect()
+}
+
+/// **A programme asked for its own length is the programme** (#970): the
+/// fewest changes that fit are none.
+#[test]
+fn eight_weeks_of_eight_are_the_programme() {
+    let base = base_like().expect("the fixture programme is valid");
+    let answer = base.selection(8, 2).expect("Base gives eight weeks");
+    assert_eq!(
+        answer.microcycles().collect::<Vec<_>>(),
+        (1..=8).collect::<Vec<_>>()
+    );
+}
+
+/// **More weeks than a programme publishes double some of them** (#970): nine
+/// of Base's eight ride every week, one of them twice, in the written order.
+#[test]
+fn nine_weeks_of_eight_double_one_week_in_order() {
+    let base = base_like().expect("the fixture programme is valid");
+    let answer = base.selection(9, 2).expect("Base gives nine weeks");
+    let ridden: Vec<u32> = answer.microcycles().collect();
+
+    assert!(
+        ridden.windows(2).all(|pair| pair[0] <= pair[1]),
+        "in published order: {ridden:?}"
+    );
+    let mut counted = runs(&ridden);
+    counted.sort_unstable();
+    assert_eq!(
+        counted,
+        [1, 1, 1, 1, 1, 1, 1, 2],
+        "one week doubled: {ridden:?}"
+    );
+}
+
+/// **Each mesocycle changes once before any changes twice** (operator,
+/// 2026-12-06): ten weeks of eight double a week of each half, and twelve two
+/// of each.
+#[test]
+fn extra_weeks_are_spread_across_mesocycles() {
+    let base = base_like().expect("the fixture programme is valid");
+    for (weeks, each) in [(10, 1), (12, 2)] {
+        let answer = base.selection(weeks, 2).expect("Base gives the weeks");
+        let counted = runs(&answer.microcycles().collect::<Vec<_>>());
+        let (first, second) = counted.split_at(4);
+        let doubled = |half: &[usize]| half.iter().filter(|times| **times == 2).count();
+        assert_eq!(
+            (doubled(first), doubled(second)),
+            (each, each),
+            "{weeks} weeks: {counted:?}"
+        );
+    }
+}
+
+/// **A week holding the FTP test is ridden once, with the test** (#970), so a
+/// programme ending in its test still ends in it, and tests once.
+#[test]
+fn a_test_week_is_neither_dropped_nor_doubled() {
+    let peak = peak_like().expect("the fixture programme is valid");
+    for weeks in [6, 7, 9, 10, 12] {
+        let answer = peak.selection(weeks, 2).expect("Peak gives the weeks");
+        let tested: Vec<u32> = answer
+            .weeks
+            .iter()
+            .filter(|week| peak.measures(week.microcycle, &week.sessions))
+            .map(|week| week.microcycle)
+            .collect();
+        assert_eq!(tested, [8], "{weeks} weeks test once, in week eight");
+        assert_eq!(
+            answer.microcycles().last(),
+            Some(8),
+            "{weeks} weeks end in it"
+        );
+    }
+    assert!(peak.selection(16, 2).is_none(), "week eight cannot double");
+}
+
+/// **A programme cannot be stretched past every week doubled.**
+#[test]
+fn no_more_weeks_than_every_week_doubled() {
+    let base = base_like().expect("the fixture programme is valid");
+    assert!(base.selection(16, 2).is_some(), "every week twice");
+    assert!(base.selection(17, 2).is_none());
+}

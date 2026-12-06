@@ -466,18 +466,44 @@ pub struct PublishedProgramme {
     cells: BTreeMap<(u32, u32), ZoneProfile>,
 }
 
-/// What a mesocycle answers when asked for a smaller shape.
+/// One week of an [`Answer`]: the published microcycle it rides, and which of
+/// its sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Week {
+    pub microcycle: u32,
+    pub sessions: Vec<u32>,
+}
+
+/// What a mesocycle answers when asked for a shape it was not written for.
+///
+/// **Weeks dropped or doubled, never moved** (#970). The operator, 2026-12-06:
+/// *"a mesocycle should be able to scale up and scale down by removing or
+/// doubling weeks with the aim of building something that's as similar, in
+/// terms of TSS profile, to the published programme as possible. This is the
+/// same idea as taking 2 sessions per week."* So one operation fits a
+/// programme to fewer weeks, to more, and to fewer sessions, and the closest
+/// composition wins whichever it was asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
-    /// The microcycles kept, in the programme's own order.
-    pub microcycles: Vec<u32>,
-    /// The sessions kept, likewise.
-    pub sessions: Vec<u32>,
+    /// Each week, in the order it is ridden. A doubled week runs twice in a
+    /// row, and its second run may take other sessions than its first.
+    pub weeks: Vec<Week>,
     /// How far its composition sits from the mesocycle taken whole. Lower wins.
     pub composition: f64,
     /// How far its working microcycles climb, hardest over easiest.
     pub span: Option<f64>,
 }
+
+impl Answer {
+    /// The published microcycle of each week, in the order they are ridden.
+    pub fn microcycles(&self) -> impl Iterator<Item = u32> + '_ {
+        self.weeks.iter().map(|week| week.microcycle)
+    }
+}
+
+/// How many times a published microcycle may run in one answer: once, or
+/// doubled.
+const MOST_RUNS: usize = 2;
 
 /// Why a candidate was refused before it could be scored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -516,6 +542,22 @@ impl PublishedProgramme {
         self.ordered(|(_, session)| *session)
     }
 
+    /// The zone profile of some weeks, each counted as often as it is ridden.
+    #[must_use]
+    pub fn ridden(&self, weeks: &[Week]) -> ZoneProfile {
+        let mut total = ZoneProfile::default();
+        for week in weeks {
+            for session in &week.sessions {
+                if let Some(profile) = self.cells.get(&(week.microcycle, *session)) {
+                    for (zone, seconds) in profile.iter() {
+                        *total.0.entry(zone).or_default() += seconds;
+                    }
+                }
+            }
+        }
+        total
+    }
+
     /// The zone profile of a selection.
     #[must_use]
     pub fn profile(&self, microcycles: &[u32], sessions: &[u32]) -> ZoneProfile {
@@ -550,23 +592,20 @@ impl PublishedProgramme {
             .collect()
     }
 
-    /// What one mesocycle answers when asked for `microcycles` of `sessions`.
+    /// What one mesocycle answers when asked for `weeks` of `sessions`.
     ///
     /// Every candidate that survives both structural checks, best first. Empty
     /// where none does. **The answer is the first**, and there is no set: the
     /// operator settled on 2026-09-05 that where two score alike the choice is
     /// immaterial, so there is nothing to preserve by offering both (0036).
     #[must_use]
-    pub fn answer(&self, mesocycle: &[u32], microcycles: usize, sessions: usize) -> Vec<Answer> {
+    pub fn answer(&self, mesocycle: &[u32], weeks: usize, sessions: usize) -> Vec<Answer> {
+        let reference = self.profile(mesocycle, &self.sessions());
         let mut admitted: Vec<Answer> = self
-            .candidates(mesocycle, microcycles, sessions)
+            .candidates(mesocycle, weeks, sessions)
             .into_iter()
-            .filter_map(
-                |(chosen, taken)| match self.refuse(mesocycle, &chosen, &taken) {
-                    Some(_) => None,
-                    None => Some(self.score(mesocycle, chosen, taken)),
-                },
-            )
+            .filter(|candidate| self.refuse(&reference, candidate).is_none())
+            .map(|candidate| self.score(&reference, candidate))
             .collect();
         admitted.sort_by(|a, b| a.composition.total_cmp(&b.composition));
         admitted
@@ -579,71 +618,130 @@ impl PublishedProgramme {
     pub fn considered(
         &self,
         mesocycle: &[u32],
-        microcycles: usize,
+        weeks: usize,
         sessions: usize,
     ) -> Vec<(Answer, Option<Refused>)> {
-        self.candidates(mesocycle, microcycles, sessions)
+        let reference = self.profile(mesocycle, &self.sessions());
+        self.candidates(mesocycle, weeks, sessions)
             .into_iter()
-            .map(|(chosen, taken)| {
-                let refused = self.refuse(mesocycle, &chosen, &taken);
-                (self.score(mesocycle, chosen, taken), refused)
+            .map(|candidate| {
+                let refused = self.refuse(&reference, &candidate);
+                (self.score(&reference, candidate), refused)
             })
             .collect()
     }
 
-    fn candidates(
-        &self,
-        mesocycle: &[u32],
-        microcycles: usize,
-        sessions: usize,
-    ) -> Vec<(Vec<u32>, Vec<u32>)> {
+    /// Every way to ride `weeks` of `mesocycle` by `sessions` a week.
+    ///
+    /// Each microcycle runs none, once or [twice](MOST_RUNS), in the order
+    /// published, and by the fewest changes: weeks are only dropped or only
+    /// doubled, never both, so a programme fitted to its own length is the
+    /// programme (#970). Every week takes the same sessions except a doubled
+    /// week's second run, which may take any (the operator, 2026-12-01:
+    /// *"doubling a week but taking a different subset of 2 sessions from
+    /// it"*).
+    fn candidates(&self, mesocycle: &[u32], weeks: usize, sessions: usize) -> Vec<Vec<Week>> {
         let taken = subsets(&self.sessions(), sessions);
-        subsets(mesocycle, microcycles)
-            .into_iter()
-            .flat_map(|chosen| {
-                taken
-                    .iter()
-                    .map(move |sessions| (chosen.clone(), sessions.clone()))
-            })
+        let mut out = Vec::new();
+        let scaled = runs_of(mesocycle, weeks).into_iter().filter(|runs| {
+            let doubled = runs.iter().filter(|(_, times)| *times == MOST_RUNS).count();
+            runs.len() == mesocycle.len() || doubled == 0
+        });
+        for runs in scaled {
+            for first in &taken {
+                let mut grown: Vec<Vec<Week>> = vec![Vec::new()];
+                for (microcycle, times) in &runs {
+                    let once = Week {
+                        microcycle: *microcycle,
+                        sessions: first.clone(),
+                    };
+                    grown = if *times < MOST_RUNS {
+                        grown
+                            .into_iter()
+                            .map(|mut so_far| {
+                                so_far.push(once.clone());
+                                so_far
+                            })
+                            .collect()
+                    } else {
+                        grown
+                            .iter()
+                            .flat_map(|so_far| {
+                                taken.iter().map(|again| {
+                                    let mut longer = so_far.clone();
+                                    longer.push(once.clone());
+                                    longer.push(Week {
+                                        microcycle: *microcycle,
+                                        sessions: again.clone(),
+                                    });
+                                    longer
+                                })
+                            })
+                            .collect()
+                    };
+                }
+                out.extend(grown);
+            }
+        }
+        out
+    }
+
+    /// Each week's TSS, in the order they are ridden.
+    fn scores(&self, weeks: &[Week]) -> Vec<f64> {
+        weeks
+            .iter()
+            .map(|week| self.ridden(std::slice::from_ref(week)).tss())
             .collect()
     }
 
-    fn refuse(&self, mesocycle: &[u32], chosen: &[u32], taken: &[u32]) -> Option<Refused> {
-        let sessions = self.sessions();
-        let scores: Vec<f64> = chosen
-            .iter()
-            .map(|micro| self.profile(&[*micro], taken).tss())
-            .collect();
-        if !is_mesocycle(&scores) {
+    fn refuse(&self, reference: &ZoneProfile, candidate: &[Week]) -> Option<Refused> {
+        if !is_mesocycle(&self.scores(candidate)) {
             return Some(Refused::NoDeload);
         }
-        let lost = zones_lost(
-            &self.profile(chosen, taken),
-            &self.profile(mesocycle, &sessions),
-        );
+        let lost = zones_lost(&self.ridden(candidate), reference);
         (!lost.is_empty()).then_some(Refused::StopsTraining(lost))
     }
 
-    fn score(&self, mesocycle: &[u32], microcycles: Vec<u32>, sessions: Vec<u32>) -> Answer {
-        let reference = self.profile(mesocycle, &self.sessions());
-        let composition = diverges(&self.profile(&microcycles, &sessions), &reference);
-        let scores: Vec<f64> = microcycles
-            .iter()
-            .map(|micro| self.profile(&[*micro], &sessions).tss())
-            .collect();
+    fn score(&self, reference: &ZoneProfile, weeks: Vec<Week>) -> Answer {
+        let composition = diverges(&self.ridden(&weeks), reference);
+        let scores = self.scores(&weeks);
         let working = scores.split_last().map_or(&[][..], |(_, rest)| rest);
         Answer {
             span: span(working),
-            microcycles,
-            sessions,
+            weeks,
             composition,
         }
     }
 }
 
+/// Every way to run `items` so that `total` weeks are ridden: each item with
+/// how many times it runs, the items that run none left out, in the order
+/// given.
+fn runs_of(items: &[u32], total: usize) -> Vec<Vec<(u32, usize)>> {
+    let Some((first, rest)) = items.split_first() else {
+        return if total == 0 {
+            vec![Vec::new()]
+        } else {
+            Vec::new()
+        };
+    };
+    (0..=MOST_RUNS.min(total))
+        .flat_map(|times| {
+            runs_of(rest, total.saturating_sub(times))
+                .into_iter()
+                .map(move |mut after| {
+                    if times > 0 {
+                        after.insert(0, (*first, times));
+                    }
+                    after
+                })
+        })
+        .collect()
+}
+
 /// Every subset of `items` of the given size, keeping the order they are given.
 ///
-/// **Subsets, never permutations** (decision 0035): a microcycle may be dropped
+/// **Subsets, never permutations** (decision 0035): a session may be dropped
 /// but the written order is kept. Recursive rather than index arithmetic,
 /// because indexing can panic and panics are forbidden here.
 fn subsets(items: &[u32], size: usize) -> Vec<Vec<u32>> {

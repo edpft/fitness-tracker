@@ -656,13 +656,7 @@ where
                         ),
                     })
                 })?;
-                let built = published::build(
-                    start,
-                    &read,
-                    &answer.microcycles,
-                    &answer.sessions,
-                    &riding_days,
-                )?;
+                let built = published::build(start, &read, &answer.weeks, &riding_days)?;
                 if of == Whole::Base {
                     return Ok(vec![published::ending_in_a_test(&built, &read)?]);
                 }
@@ -688,13 +682,7 @@ where
                     ),
                 })
             })?;
-        let built = published::build(
-            start,
-            &read,
-            &answer.microcycles,
-            &answer.sessions,
-            &riding_days,
-        )?;
+        let built = published::build(start, &read, &answer.weeks, &riding_days)?;
 
         if cycling == Cycling::Base2 {
             return Ok(vec![published::ending_in_a_test(&built, &read)?]);
@@ -754,10 +742,11 @@ pub fn cycling_kind(
     };
     let microcycles: Vec<u32> = provided.microcycles().collect();
     let second_half = microcycles.first().is_some_and(|first| *first > 4);
-    // Weeks from both halves are a selection of the whole (#732).
-    let whole =
-        microcycles.iter().any(|week| *week <= 4) && microcycles.iter().any(|week| *week > 4);
     let weeks = u32::try_from(microcycles.len()).ok()?;
+    // Weeks from both halves are a selection of the whole (#732), and so is
+    // any length but a half's own once weeks may be dropped or doubled (#970).
+    let whole = weeks != Cycling::Peak1.weeks()
+        || (microcycles.iter().any(|week| *week <= 4) && microcycles.iter().any(|week| *week > 4));
     match which(provided.programme())? {
         PublishedCycling::Base if whole => Some(Cycling::Selection {
             of: Whole::Base,
@@ -780,7 +769,9 @@ pub fn cycling_kind(
 /// recovery mesocycle.
 ///
 /// `positions` are the weeks a selection runs, counted through cycles of the
-/// chart taken end to end: 1-2-3-6-7-8 runs chart weeks 1-2-3-2-3-4.
+/// chart taken end to end: 1-2-3-6-7-8 runs chart weeks 1-2-3-2-3-4, and a
+/// doubled bike week doubles the chart week it falls on, so 1-2-3-4-5-6-6-7-8
+/// runs 1-2-3-4-1-2-2-3-4.
 fn gym_shapes(
     gym: Gym,
     start: Date,
