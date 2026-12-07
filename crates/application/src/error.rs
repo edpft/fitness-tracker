@@ -152,6 +152,12 @@ pub enum ScheduleError {
         "no weekly availability is recorded yet: `fitness schedule add` records the first, with its time zone"
     )]
     NoWeeklyAvailability,
+    /// A fixture is not free time, so it cannot be one of the week's slots too.
+    #[error("{at} is both a slot and a fixture: a fixture is not time to train in")]
+    FixtureOnASlot { at: String },
+    /// A fixture is part of the ordinary week, so it is not changed for one.
+    #[error("a fixture is part of the weekly availability: save it from now on")]
+    FixtureForOneWeek,
 }
 
 /// Reporting drinking (#873).

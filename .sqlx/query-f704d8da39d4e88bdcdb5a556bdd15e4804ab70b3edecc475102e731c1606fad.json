@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM training_fixture WHERE pattern = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "f704d8da39d4e88bdcdb5a556bdd15e4804ab70b3edecc475102e731c1606fad"
+}

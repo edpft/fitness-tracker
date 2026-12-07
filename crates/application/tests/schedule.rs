@@ -13,8 +13,8 @@ use application::{
 use domain::{
     normalised::OperatorZone,
     schedule::{
-        Alteration, Diary, Illness, InvalidIllness, PartOfDay, Skip, SlotLength, TrainingPattern,
-        TrainingSlot,
+        Alteration, Diary, Fixture, FixtureName, Illness, InvalidIllness, PartOfDay, Skip,
+        SlotLength, TrainingPattern, TrainingSlot,
     },
 };
 use jiff::civil::{Date, Weekday};
@@ -193,7 +193,7 @@ fn the_ordinary_week_is_recorded_as_stated() {
     let from = Date::constant(2026, 11, 2);
 
     let pattern = runtime
-        .block_on(scheduling.add(from, zone.clone(), slots.clone()))
+        .block_on(scheduling.add(from, zone.clone(), slots.clone(), Vec::new()))
         .expect("it records");
 
     let stated = TrainingPattern::new(from, zone, slots);
@@ -308,7 +308,7 @@ fn a_week_as_tapped_is_one_alteration_over_its_changed_days() {
     tapped.remove(&TrainingSlot::new(Weekday::Sunday, PartOfDay::Morning));
 
     let recorded = runtime
-        .block_on(scheduling.alter_week(Date::constant(2026, 12, 16), &tapped, "Christmas"))
+        .block_on(scheduling.alter_week(Date::constant(2026, 12, 16), &tapped, &[], "Christmas"))
         .expect("it records");
 
     assert_eq!(
@@ -332,17 +332,17 @@ fn a_week_is_changed_from_the_week_as_it_stands() {
     let mut tapped = ordinary();
     tapped.remove(&TrainingSlot::new(Weekday::Friday, PartOfDay::Evening));
     runtime
-        .block_on(scheduling.alter_week(MONDAY_14_DECEMBER, &tapped, "Christmas"))
+        .block_on(scheduling.alter_week(MONDAY_14_DECEMBER, &tapped, &[], "Christmas"))
         .expect("it records");
 
     assert_eq!(
-        runtime.block_on(scheduling.alter_week(MONDAY_14_DECEMBER, &tapped, "again")),
+        runtime.block_on(scheduling.alter_week(MONDAY_14_DECEMBER, &tapped, &[], "again")),
         Err(ScheduleError::Unchanged {
             what: "week as it stands"
         }),
     );
     let reverted = runtime
-        .block_on(scheduling.alter_week(MONDAY_14_DECEMBER, &ordinary(), "home after all"))
+        .block_on(scheduling.alter_week(MONDAY_14_DECEMBER, &ordinary(), &[], "home after all"))
         .expect("it records");
     assert_eq!(reverted.start(), FRIDAY_18_DECEMBER);
     assert_eq!(reverted.days(), NonZeroU8::MIN);
@@ -356,7 +356,7 @@ fn a_week_with_no_reason_is_refused() {
     let scheduling = recorded_since_august().expect("the diary holds the week");
 
     assert_eq!(
-        runtime.block_on(scheduling.alter_week(MONDAY_14_DECEMBER, &BTreeMap::new(), " ")),
+        runtime.block_on(scheduling.alter_week(MONDAY_14_DECEMBER, &BTreeMap::new(), &[], " ")),
         Err(ScheduleError::NoReason),
     );
 }
@@ -374,7 +374,7 @@ fn a_week_from_now_on_is_weekly_availability_from_its_monday() {
     );
 
     let recorded = runtime
-        .block_on(scheduling.from_week(Date::constant(2026, 12, 17), tapped.clone()))
+        .block_on(scheduling.from_week(Date::constant(2026, 12, 17), tapped.clone(), Vec::new()))
         .expect("it records");
     assert_eq!(
         recorded,
@@ -386,7 +386,7 @@ fn a_week_from_now_on_is_weekly_availability_from_its_monday() {
     );
 
     assert_eq!(
-        runtime.block_on(scheduling.from_week(MONDAY_14_DECEMBER, tapped)),
+        runtime.block_on(scheduling.from_week(MONDAY_14_DECEMBER, tapped, Vec::new())),
         Err(ScheduleError::Unchanged {
             what: "weekly availability"
         }),
@@ -401,7 +401,76 @@ fn a_week_from_now_on_needs_a_weekly_availability_first() {
     let scheduling = Scheduling::new(InMemoryDiary::default());
 
     assert_eq!(
-        runtime.block_on(scheduling.from_week(MONDAY_14_DECEMBER, ordinary())),
+        runtime.block_on(scheduling.from_week(MONDAY_14_DECEMBER, ordinary(), Vec::new())),
         Err(ScheduleError::NoWeeklyAvailability),
+    );
+}
+
+/// Padel on Sunday evening, as the operator would set it.
+fn padel() -> Result<Fixture, String> {
+    Ok(Fixture {
+        weekday: Weekday::Sunday,
+        part: PartOfDay::Evening,
+        name: FixtureName::try_from("padel").map_err(|error| error.to_string())?,
+    })
+}
+
+/// **A fixture saved from now on is part of the weekly availability**
+/// (#996), and saving the same week again with it is unchanged.
+#[test]
+fn a_fixture_from_now_on_is_kept_with_the_week() {
+    let runtime = runtime().expect("a current-thread runtime builds");
+    let scheduling = recorded_since_august().expect("the diary holds the week");
+    let padel = padel().expect("a fixture");
+
+    let recorded = runtime
+        .block_on(scheduling.from_week(MONDAY_14_DECEMBER, ordinary(), vec![padel.clone()]))
+        .expect("a fixture is a change to the week");
+    assert_eq!(recorded.fixtures(), std::slice::from_ref(&padel));
+    assert_eq!(
+        runtime.block_on(scheduling.from_week(MONDAY_14_DECEMBER, ordinary(), vec![padel])),
+        Err(ScheduleError::Unchanged {
+            what: "weekly availability"
+        }),
+    );
+}
+
+/// **A fixture is not free time**, so one at the time of a slot is refused.
+#[test]
+fn a_fixture_on_a_slot_is_refused() {
+    let runtime = runtime().expect("a current-thread runtime builds");
+    let scheduling = recorded_since_august().expect("the diary holds the week");
+    let on_sunday_morning = Fixture {
+        part: PartOfDay::Morning,
+        ..padel().expect("a fixture")
+    };
+
+    assert_eq!(
+        runtime.block_on(scheduling.from_week(
+            MONDAY_14_DECEMBER,
+            ordinary(),
+            vec![on_sunday_morning]
+        )),
+        Err(ScheduleError::FixtureOnASlot {
+            at: "Sunday morning".to_owned()
+        }),
+    );
+}
+
+/// **A fixture is not changed for one week**: that is an alteration of when
+/// the operator is free, and a fixture is not free time.
+#[test]
+fn a_fixture_for_one_week_is_refused() {
+    let runtime = runtime().expect("a current-thread runtime builds");
+    let scheduling = recorded_since_august().expect("the diary holds the week");
+
+    assert_eq!(
+        runtime.block_on(scheduling.alter_week(
+            MONDAY_14_DECEMBER,
+            &ordinary(),
+            &[padel().expect("a fixture")],
+            "padel"
+        )),
+        Err(ScheduleError::FixtureForOneWeek),
     );
 }

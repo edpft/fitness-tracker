@@ -15,7 +15,9 @@ use super::{
     SessionRole,
     arrange::{self, Limits},
 };
-use crate::schedule::{Alteration, Diary, Illness, SlotLength, TrainingPattern, TrainingSlot};
+use crate::schedule::{
+    Alteration, Diary, Fixture, Illness, SlotLength, TrainingPattern, TrainingSlot,
+};
 
 /// What a training slot is given to.
 ///
@@ -252,9 +254,18 @@ impl Arrangement for Diary {
                 .flat_map(|date| self.free_on(*date, ordinary))
                 .collect()
         };
-        let before = arrange::last_session(&free(&dates(-7)), Limits::STATED);
+        let fixtures = |dates: &[Date]| -> Vec<Fixture> {
+            dates
+                .iter()
+                .flat_map(|date| self.fixtures_on(*date))
+                .collect()
+        };
+        let week_before = dates(-7);
+        let before =
+            arrange::last_session(&free(&week_before), &fixtures(&week_before), Limits::STATED);
         let dates = dates(0);
-        let allocated = arrange::allocations(&free(&dates), Limits::STATED, before);
+        let allocated =
+            arrange::allocations(&free(&dates), &fixtures(&dates), Limits::STATED, before);
 
         dates
             .iter()
@@ -504,7 +515,7 @@ impl Arrangement for Diary {
 
 /// A pattern's own week, arranged.
 fn allocated(pattern: &TrainingPattern) -> BTreeMap<TrainingSlot, Allocation> {
-    arrange::ordinary_allocations(pattern.slots(), Limits::STATED)
+    arrange::ordinary_allocations(pattern.slots(), pattern.fixtures(), Limits::STATED)
 }
 
 /// One slot on one date, and whose it is.

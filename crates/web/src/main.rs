@@ -376,23 +376,42 @@ async fn schedule_post(
                 .await
                 .into_response();
         }
-        schedule::Asked::ThisWeek(tapped) => (
-            tapped,
-            configurator::scheduling::alter_week(
-                store,
-                tapped.monday,
-                &tapped.slots,
-                &tapped.reason,
-            )
-            .await
-            .map(drop),
-        ),
-        schedule::Asked::FromNowOn(tapped) => (
-            tapped,
-            configurator::scheduling::from_week(store, tapped.monday, tapped.slots.clone())
+        schedule::Asked::ThisWeek(tapped) | schedule::Asked::FromNowOn(tapped) => {
+            let fixtures = match tapped.fixtures() {
+                Ok(fixtures) => fixtures,
+                Err(refusal) => {
+                    return schedule_shown(
+                        &runs,
+                        Some(tapped.monday),
+                        Some(tapped),
+                        Some(&refusal),
+                    )
+                    .await
+                    .into_response();
+                }
+            };
+            let done = if matches!(asked, schedule::Asked::ThisWeek(_)) {
+                configurator::scheduling::alter_week(
+                    store,
+                    tapped.monday,
+                    &tapped.slots,
+                    &fixtures,
+                    &tapped.reason,
+                )
                 .await
-                .map(drop),
-        ),
+                .map(drop)
+            } else {
+                configurator::scheduling::from_week(
+                    store,
+                    tapped.monday,
+                    tapped.slots.clone(),
+                    fixtures,
+                )
+                .await
+                .map(drop)
+            };
+            (tapped, done)
+        }
     };
     match done {
         Ok(()) => {
