@@ -386,7 +386,7 @@ mod tests {
         TrainingSlot::new(weekday, PartOfDay::Evening)
     }
 
-    /// **A tap steps a cell free → shorter → longer → free**, and keeps every
+    /// **A tap steps a cell free → shorter → longer → fixture**, and keeps every
     /// other cell and the reason as posted.
     #[test]
     fn a_tap_steps_one_cell() {
@@ -417,7 +417,15 @@ mod tests {
 
         assert_eq!(step(None), after(Some(SlotLength::Shorter)));
         assert_eq!(step(Some("shorter")), after(Some(SlotLength::Longer)));
-        assert_eq!(step(Some("longer")), after(None));
+        assert_eq!(
+            step(Some("longer")),
+            Asked::Redrawn(Tapped {
+                monday: date(2026, 12, 14),
+                slots: BTreeMap::from([(evening(Weekday::Monday), SlotLength::Shorter)]),
+                fixtures: BTreeMap::from([(evening(Weekday::Friday), String::new())]),
+                reason: "Christmas".to_owned(),
+            })
+        );
     }
 
     /// **After longer, a tap makes a fixture** (#996), its name is read from
