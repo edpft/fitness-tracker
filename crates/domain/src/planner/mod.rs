@@ -39,7 +39,7 @@ mod arrange;
 mod role;
 mod week;
 
-pub use arrange::{Limits, arrange, last_session, ordinary_allocations};
+pub use arrange::{LastSession, Limits, arrange, last_session, ordinary_allocations};
 pub use role::{Relative, SessionRole, UnknownRelative};
 pub use week::{
     Allocation, Arrangement, Discipline, NoTrainingDays, RecordedSession, ScheduledSlot,

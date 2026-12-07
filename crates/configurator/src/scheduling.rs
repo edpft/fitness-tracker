@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, num::NonZeroU8};
 use application::{ScheduleError, schedule::Scheduling};
 use domain::{
     normalised::OperatorZone,
-    schedule::{Alteration, Diary, Illness, SlotLength, TrainingPattern, TrainingSlot},
+    schedule::{Alteration, Diary, Fixture, Illness, SlotLength, TrainingPattern, TrainingSlot},
 };
 use jiff::civil::Date;
 
@@ -36,8 +36,9 @@ pub async fn add(
     from: Date,
     zone: OperatorZone,
     slots: BTreeMap<TrainingSlot, SlotLength>,
+    fixtures: Vec<Fixture>,
 ) -> Result<TrainingPattern, ScheduleError> {
-    scheduling(store).add(from, zone, slots).await
+    scheduling(store).add(from, zone, slots, fixtures).await
 }
 
 /// Record a run of days that departs from the ordinary week.
@@ -67,9 +68,12 @@ pub async fn alter_week(
     store: &Store,
     week: Date,
     slots: &BTreeMap<TrainingSlot, SlotLength>,
+    fixtures: &[Fixture],
     reason: &str,
 ) -> Result<Alteration, ScheduleError> {
-    scheduling(store).alter_week(week, slots, reason).await
+    scheduling(store)
+        .alter_week(week, slots, fixtures, reason)
+        .await
 }
 
 /// Record a calendar week as it was tapped as the weekly availability.
@@ -81,8 +85,9 @@ pub async fn from_week(
     store: &Store,
     week: Date,
     slots: BTreeMap<TrainingSlot, SlotLength>,
+    fixtures: Vec<Fixture>,
 ) -> Result<TrainingPattern, ScheduleError> {
-    scheduling(store).from_week(week, slots).await
+    scheduling(store).from_week(week, slots, fixtures).await
 }
 
 /// Record the operator ill from a date.

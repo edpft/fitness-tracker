@@ -1950,9 +1950,22 @@ pub fn pattern_recorded(
         pattern.slots(),
         Some(&domain::planner::ordinary_allocations(
             pattern.slots(),
+            pattern.fixtures(),
             limits,
         )),
     );
+    fixture_lines(pattern.fixtures());
+}
+
+/// Each fixture of a week: `Sunday evening: padel`.
+fn fixture_lines(fixtures: &[domain::schedule::Fixture]) {
+    for fixture in fixtures {
+        let weekday = format!("{:?}", fixture.weekday).to_lowercase();
+        println!(
+            "    {weekday:<9} {}: {}, a fixture",
+            fixture.part, fixture.name
+        );
+    }
 }
 
 pub fn alteration_recorded(alteration: &domain::schedule::Alteration) {
@@ -1994,9 +2007,11 @@ pub fn schedule(diary: &domain::schedule::Diary) {
             week.slots(),
             Some(&domain::planner::ordinary_allocations(
                 week.slots(),
+                week.fixtures(),
                 domain::planner::Limits::STATED,
             )),
         );
+        fixture_lines(week.fixtures());
     }
 
     // Not "holidays": a run of days that departs from the ordinary week is

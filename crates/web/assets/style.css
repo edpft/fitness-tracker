@@ -395,12 +395,20 @@ div.slots .cell:has(i.gone)::after { display: none; }
 div.slots i.gone { display: block; height: 22px; border: 1.5px dashed; border-radius: 999px; }
 div.slots i.gone.shorter { width: 22px; border-color: var(--shorter); }
 div.slots i.gone.longer { width: 54px; border-color: var(--longer); }
+div.slots .cell.fixture::after { display: none; }
+div.slots .cell.fixture span {
+  padding: 2px 8px; border: 1.5px solid var(--ink2); border-radius: 6px; font-size: 12px; color: var(--ink2);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+label.fixture { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 14px; color: var(--ink2); }
+label.fixture input { flex: 1; min-width: 0; }
 div.slots .cell.changed { background: color-mix(in srgb, var(--ink) 7%, transparent); border-radius: 10px; }
 div.slots .past { opacity: 0.4; }
 .key { display: flex; gap: 16px; align-items: center; font-size: 13px; color: var(--ink2); margin-top: 10px; }
 .key i { display: inline-block; height: 12px; margin-right: 6px; vertical-align: -1px; }
 .key i.shorter { width: 12px; border-radius: 50%; background: var(--shorter); }
 .key i.longer { width: 26px; border-radius: 999px; background: var(--longer); }
+.key i.fixture { width: 12px; border: 1.5px solid var(--ink2); border-radius: 3px; box-sizing: border-box; }
 .weekhead { display: flex; align-items: center; gap: 8px; }
 .weekhead h2 { margin: 0; flex: 1; text-align: center; font-size: 18px; }
 .weekhead a { font-size: 26px; line-height: 1; text-decoration: none; color: var(--ink2); padding: 0 8px; }

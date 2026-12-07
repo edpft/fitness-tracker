@@ -10,7 +10,9 @@ use std::{collections::BTreeMap, num::NonZeroU8};
 use domain::{
     normalised::OperatorZone,
     planner::commencing,
-    schedule::{self, Alteration, Diary, Illness, SlotLength, TrainingPattern, TrainingSlot},
+    schedule::{
+        self, Alteration, Diary, Fixture, Illness, SlotLength, TrainingPattern, TrainingSlot,
+    },
 };
 use jiff::civil::{Date, Weekday};
 
@@ -53,21 +55,32 @@ impl<S: DiaryStore + DiaryAuthor + Sync> Scheduling<S> {
         Ok(self.store.diary().await?)
     }
 
-    /// Record the ordinary week, in force from `from`.
+    /// Record the ordinary week, in force from `from`, with its fixtures
+    /// (#996).
     ///
-    /// **Nothing to refuse.** A week with no slots is a period with no room to
-    /// train, and is recorded as one.
+    /// A week with no slots is a period with no room to train, and is recorded
+    /// as one.
     ///
     /// # Errors
     ///
-    /// [`ScheduleError::Store`] if the store cannot be written.
+    /// [`ScheduleError::FixtureOnASlot`] for a fixture at the time of a slot,
+    /// and [`ScheduleError::Store`] if the store cannot be written.
     pub async fn add(
         &self,
         from: Date,
         zone: OperatorZone,
         slots: BTreeMap<TrainingSlot, SlotLength>,
+        fixtures: Vec<Fixture>,
     ) -> Result<TrainingPattern, ScheduleError> {
-        let pattern = TrainingPattern::new(from, zone, slots);
+        if let Some(fixture) = fixtures
+            .iter()
+            .find(|fixture| slots.contains_key(&TrainingSlot::new(fixture.weekday, fixture.part)))
+        {
+            return Err(ScheduleError::FixtureOnASlot {
+                at: format!("{:?} {}", fixture.weekday, fixture.part),
+            });
+        }
+        let pattern = TrainingPattern::new(from, zone, slots).with_fixtures(fixtures);
         self.store.record_pattern(&pattern).await?;
         Ok(pattern)
     }
@@ -127,12 +140,15 @@ impl<S: DiaryStore + DiaryAuthor + Sync> Scheduling<S> {
     /// # Errors
     ///
     /// [`ScheduleError::NoReason`] for a blank reason,
-    /// [`ScheduleError::Unchanged`] when no day differs, and
-    /// [`ScheduleError::Store`] if the store cannot be read or written.
+    /// [`ScheduleError::FixtureForOneWeek`] when `fixtures` are not the
+    /// weekly availability's, [`ScheduleError::Unchanged`] when no day
+    /// differs, and [`ScheduleError::Store`] if the store cannot be read or
+    /// written.
     pub async fn alter_week(
         &self,
         week: Date,
         slots: &BTreeMap<TrainingSlot, SlotLength>,
+        fixtures: &[Fixture],
         reason: &str,
     ) -> Result<Alteration, ScheduleError> {
         if reason.trim().is_empty() {
@@ -140,6 +156,13 @@ impl<S: DiaryStore + DiaryAuthor + Sync> Scheduling<S> {
         }
 
         let diary = self.store.diary().await?;
+        let standing: Vec<Fixture> = days_of(week)
+            .into_iter()
+            .flat_map(|date| diary.fixtures_on(date))
+            .collect();
+        if !same_fixtures(&standing, fixtures) {
+            return Err(ScheduleError::FixtureForOneWeek);
+        }
         let tapped = |date: Date| -> Vec<(TrainingSlot, SlotLength)> {
             slots
                 .iter()
@@ -184,6 +207,7 @@ impl<S: DiaryStore + DiaryAuthor + Sync> Scheduling<S> {
         &self,
         week: Date,
         slots: BTreeMap<TrainingSlot, SlotLength>,
+        fixtures: Vec<Fixture>,
     ) -> Result<TrainingPattern, ScheduleError> {
         let monday = commencing(week);
         let diary = self.store.diary().await?;
@@ -191,15 +215,15 @@ impl<S: DiaryStore + DiaryAuthor + Sync> Scheduling<S> {
             .pattern_on(monday)
             .or_else(|| diary.patterns().first())
             .ok_or(ScheduleError::NoWeeklyAvailability)?;
-        if diary
-            .pattern_on(monday)
-            .is_some_and(|ordinary| *ordinary.slots() == slots)
-        {
+        if diary.pattern_on(monday).is_some_and(|ordinary| {
+            *ordinary.slots() == slots && same_fixtures(ordinary.fixtures(), &fixtures)
+        }) {
             return Err(ScheduleError::Unchanged {
                 what: "weekly availability",
             });
         }
-        self.add(monday, replaced.zone().clone(), slots).await
+        self.add(monday, replaced.zone().clone(), slots, fixtures)
+            .await
     }
 
     /// Record the operator ill from `from`, and still ill.
@@ -241,4 +265,9 @@ impl<S: DiaryStore + DiaryAuthor + Sync> Scheduling<S> {
         self.store.record_illness(&illness).await?;
         Ok(illness)
     }
+}
+
+/// Whether two lists hold the same fixtures, in whatever order.
+fn same_fixtures(left: &[Fixture], right: &[Fixture]) -> bool {
+    left.len() == right.len() && left.iter().all(|fixture| right.contains(fixture))
 }

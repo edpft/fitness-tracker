@@ -23,8 +23,8 @@ use domain::{
     planner::Arrangement as _,
     planner::{Discipline, TrainingWeek},
     schedule::{
-        Alteration, DayPart, Diary, Illness, PartOfDay, Skip, SlotLength, TrainingPattern,
-        TrainingSlot,
+        Alteration, DayPart, Diary, Fixture, FixtureName, Illness, PartOfDay, Skip, SlotLength,
+        TrainingPattern, TrainingSlot,
     },
 };
 use jiff::{Timestamp, civil::Date};
@@ -141,6 +141,34 @@ async fn pattern_slots(
         .collect()
 }
 
+/// One pattern's fixtures (#996).
+async fn pattern_fixtures(
+    conn: &mut SqliteConnection,
+    pattern: i64,
+) -> Result<Vec<Fixture>, StoreError> {
+    let rows = sqlx::query!(
+        r"
+        SELECT weekday, part, name
+        FROM training_fixture
+        WHERE pattern = ?
+        ",
+        pattern
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|error| store_error(&error))?;
+
+    rows.into_iter()
+        .map(|row| {
+            Ok(Fixture {
+                weekday: weekday_of(&row.weekday)?,
+                part: part_of(&row.part)?,
+                name: FixtureName::try_from(row.name).map_err(|error| corrupt(&error))?,
+            })
+        })
+        .collect()
+}
+
 impl DiaryStore for SqliteDiaryStore {
     /// **One snapshot, so one connection** (#830). Until 2026-11-17 each part
     /// took its own, and the last three were taken in one expression, whose
@@ -163,12 +191,12 @@ impl DiaryStore for SqliteDiaryStore {
         let mut patterns = Vec::with_capacity(weeks.len());
         for week in weeks {
             let slots = pattern_slots(&mut reading, week.id).await?;
+            let fixtures = pattern_fixtures(&mut reading, week.id).await?;
 
-            patterns.push(TrainingPattern::new(
-                date_of(&week.from_date)?,
-                zone_of(&week.zone)?,
-                slots,
-            ));
+            patterns.push(
+                TrainingPattern::new(date_of(&week.from_date)?, zone_of(&week.zone)?, slots)
+                    .with_fixtures(fixtures),
+            );
         }
 
         let alterations = read_alterations(&mut reading).await?;
@@ -326,6 +354,29 @@ impl DiaryAuthor for SqliteDiaryStore {
             .execute(&mut **tx)
             .await
             .map_err(|error| store_error(&error))?;
+        sqlx::query!("DELETE FROM training_fixture WHERE pattern = ?", id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| store_error(&error))?;
+
+        for fixture in pattern.fixtures() {
+            let weekday = weekday_key(fixture.weekday);
+            let part = fixture.part.as_str();
+            let name = fixture.name.as_str();
+            sqlx::query!(
+                r"
+                INSERT INTO training_fixture (pattern, weekday, part, name)
+                VALUES (?, ?, ?, ?)
+                ",
+                id,
+                weekday,
+                part,
+                name
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| store_error(&error))?;
+        }
 
         for (slot, length) in pattern.slots() {
             let weekday = weekday_key(slot.weekday);

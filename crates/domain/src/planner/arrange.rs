@@ -28,6 +28,11 @@
 //! Monday's session is from the week's own last: which slots a week uses
 //! depends on that week's free time alone.
 //!
+//! **A fixture is a session to recover from** (#996). Padel on a Sunday
+//! evening is never given a session, but the recovery before Monday's is
+//! counted from it, and so is the recovery before any session it falls ahead
+//! of in the week. It plays no part in choosing the slots.
+//!
 //! **The roles read the week before as it was** (#960). The recovery before a
 //! week's first session is from the last session of the week before, as that
 //! week's own free time arranges it. That is what makes Sunday morning to
@@ -38,7 +43,9 @@
 use std::collections::BTreeMap;
 
 use super::{Allocation, Discipline, Relative, SessionRole};
-use crate::schedule::{PartOfDay, SlotLength, TrainingSlot};
+use jiff::civil::Weekday;
+
+use crate::schedule::{Fixture, PartOfDay, SlotLength, TrainingSlot};
 
 /// How much of the free time a week may use.
 ///
@@ -72,15 +79,34 @@ const EASIER: SessionRole = SessionRole::new(Relative::Lower, Relative::Higher);
 /// Parts of a day in a week, which the gaps are counted in.
 const PARTS_A_WEEK: usize = 21;
 
-/// Where a slot sits in the week, in parts of a day from Monday morning.
-fn position(slot: TrainingSlot) -> usize {
-    let part = match slot.part {
+/// Where a part of a day sits in the week, in parts of a day from Monday
+/// morning.
+fn at(weekday: Weekday, part: PartOfDay) -> usize {
+    let part = match part {
         PartOfDay::Morning => 0,
         PartOfDay::Afternoon => 1,
         PartOfDay::Evening => 2,
     };
-    usize::try_from(slot.weekday.to_monday_zero_offset()).unwrap_or(0) * 3 + part
+    usize::try_from(weekday.to_monday_zero_offset()).unwrap_or(0) * 3 + part
 }
+
+/// Where a slot sits in the week.
+fn position(slot: TrainingSlot) -> usize {
+    at(slot.weekday, slot.part)
+}
+
+/// Where each fixture sits in the week.
+fn fixed(fixtures: &[Fixture]) -> Vec<usize> {
+    fixtures
+        .iter()
+        .map(|fixture| at(fixture.weekday, fixture.part))
+        .collect()
+}
+
+/// The last session of a week, a fixture among them, which the week after
+/// counts its first recovery from ([`last_session`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastSession(usize);
 
 /// The parts of a day between each session and the one before it, the first
 /// reaching back to the week's last.
@@ -104,21 +130,24 @@ fn gaps_before(positions: &[usize]) -> Vec<usize> {
         .collect()
 }
 
-/// The parts of a day before each session, the first counted from `before`,
-/// the last session of the week before, or a whole week further back where
-/// that week had none.
-fn recovery(positions: &[usize], before: Option<usize>) -> Vec<usize> {
-    let mut previous = before;
+/// The parts of a day before each session, counted from the session or
+/// fixture before it in the week, or else from `before`, the last of the week
+/// before, or a whole week further back where that week had none.
+fn recovery(positions: &[usize], fixtures: &[usize], before: Option<usize>) -> Vec<usize> {
     positions
         .iter()
         .map(|at| {
-            let gap = match previous {
+            let within = positions
+                .iter()
+                .chain(fixtures)
+                .copied()
+                .filter(|earlier| earlier < at)
+                .max();
+            match within.or(before) {
                 Some(earlier) if earlier < *at => at - earlier - 1,
                 Some(earlier) => at + PARTS_A_WEEK - earlier - 1,
                 None => at + PARTS_A_WEEK,
-            };
-            previous = Some(*at);
-            gap
+            }
         })
         .collect()
 }
@@ -187,9 +216,9 @@ fn disciplines(slots: &[(TrainingSlot, SlotLength)]) -> (Vec<Discipline>, Option
     }
 }
 
-/// Which discipline and which session each free slot of a week takes, after a
-/// week whose last session was `before` ([`last_session`] of that week's free
-/// time).
+/// Which discipline and which session each free slot of a week takes, with
+/// these fixtures in it, after a week whose last session was `before`
+/// ([`last_session`] of that week).
 ///
 /// A slot the week does not use is not in the answer. A gym session is given
 /// no role where the gym has more than two, because which session each one is
@@ -197,13 +226,14 @@ fn disciplines(slots: &[(TrainingSlot, SlotLength)]) -> (Vec<Discipline>, Option
 #[must_use]
 pub fn arrange(
     free: &BTreeMap<TrainingSlot, SlotLength>,
+    fixtures: &[Fixture],
     limits: Limits,
-    before: Option<TrainingSlot>,
+    before: Option<LastSession>,
 ) -> BTreeMap<TrainingSlot, (Discipline, Option<SessionRole>)> {
     let chosen = choose(free, limits);
     let (held, long_ride) = disciplines(&chosen);
     let positions: Vec<usize> = chosen.iter().map(|(slot, _)| position(*slot)).collect();
-    let recovery = recovery(&positions, before.map(position));
+    let recovery = recovery(&positions, &fixed(fixtures), before.map(|last| last.0));
 
     let gym: Vec<usize> = held
         .iter()
@@ -234,14 +264,22 @@ pub fn arrange(
         .collect()
 }
 
-/// The last slot a week's free time is given a session in, which the week
-/// after counts its first recovery from.
+/// The last session of a week, the slot its free time is last given a
+/// session in or a fixture after it, which the week after counts its first
+/// recovery from.
 #[must_use]
 pub fn last_session(
     free: &BTreeMap<TrainingSlot, SlotLength>,
+    fixtures: &[Fixture],
     limits: Limits,
-) -> Option<TrainingSlot> {
-    choose(free, limits).last().map(|(slot, _)| *slot)
+) -> Option<LastSession> {
+    choose(free, limits)
+        .last()
+        .map(|(slot, _)| position(*slot))
+        .into_iter()
+        .chain(fixed(fixtures))
+        .max()
+        .map(LastSession)
 }
 
 /// The slots a week uses (rules 1 and 2), in order.
@@ -316,10 +354,11 @@ fn choose(
 #[must_use]
 pub fn allocations(
     free: &BTreeMap<TrainingSlot, SlotLength>,
+    fixtures: &[Fixture],
     limits: Limits,
-    before: Option<TrainingSlot>,
+    before: Option<LastSession>,
 ) -> BTreeMap<TrainingSlot, Allocation> {
-    arrange(free, limits, before)
+    arrange(free, fixtures, limits, before)
         .into_iter()
         .map(|(slot, (discipline, role))| (slot, Allocation { discipline, role }))
         .collect()
@@ -330,7 +369,8 @@ pub fn allocations(
 #[must_use]
 pub fn ordinary_allocations(
     free: &BTreeMap<TrainingSlot, SlotLength>,
+    fixtures: &[Fixture],
     limits: Limits,
 ) -> BTreeMap<TrainingSlot, Allocation> {
-    allocations(free, limits, last_session(free, limits))
+    allocations(free, fixtures, limits, last_session(free, fixtures, limits))
 }

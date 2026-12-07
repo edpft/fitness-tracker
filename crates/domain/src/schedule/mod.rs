@@ -69,7 +69,7 @@ use std::{collections::BTreeMap, num::NonZeroU8};
 
 use jiff::civil::{Date, Weekday};
 
-use crate::normalised::OperatorZone;
+use crate::{newtype::string_name, normalised::OperatorZone};
 
 pub use holiday::{Holidays, PublicHoliday, SchoolHoliday, SchoolHolidayKind};
 pub use length::{SlotLength, UnknownSlotLength};
@@ -251,6 +251,51 @@ impl std::fmt::Display for TrainingSlot {
     }
 }
 
+/// Why a fixture's name was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a fixture's name has something in it besides spaces")]
+pub struct EmptyFixtureName;
+
+/// What a fixture is, as the operator says it: "padel".
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FixtureName(String);
+
+impl TryFrom<String> for FixtureName {
+    type Error = EmptyFixtureName;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(EmptyFixtureName);
+        }
+        if trimmed.len() == value.len() {
+            Ok(Self(value))
+        } else {
+            Ok(Self(trimmed.to_owned()))
+        }
+    }
+}
+
+string_name!(FixtureName, EmptyFixtureName);
+
+/// A part of the week taken by something fixed that tires the operator:
+/// padel on a Sunday evening (#996).
+///
+/// **Not a [`TrainingSlot`].** A slot is interchangeable time a session can be
+/// scheduled into; a fixture cannot be swapped or filled. It is in the week
+/// because the recovery before the next session is counted from it.
+///
+/// **It does not take its day.** The operator, 2026-12-07, on a Sunday with a
+/// long ride in the morning and padel in the evening: *"this isn't a problem
+/// for the tool to solve, at least at the moment. I still report the times of
+/// week I'm available."*
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Fixture {
+    pub weekday: Weekday,
+    pub part: PartOfDay,
+    pub name: FixtureName,
+}
+
 /// The ordinary run of a week, in force from a date.
 ///
 /// **Open-ended.** It runs until something supersedes it, because a routine does
@@ -261,6 +306,7 @@ pub struct TrainingPattern {
     from: Date,
     zone: OperatorZone,
     slots: BTreeMap<TrainingSlot, SlotLength>,
+    fixtures: Vec<Fixture>,
 }
 
 impl TrainingPattern {
@@ -271,7 +317,20 @@ impl TrainingPattern {
         zone: OperatorZone,
         slots: BTreeMap<TrainingSlot, SlotLength>,
     ) -> Self {
-        Self { from, zone, slots }
+        Self {
+            from,
+            zone,
+            slots,
+            fixtures: Vec::new(),
+        }
+    }
+
+    /// The same week, with these fixtures in it.
+    #[must_use]
+    pub fn with_fixtures(mut self, mut fixtures: Vec<Fixture>) -> Self {
+        fixtures.sort_by_key(|fixture| TrainingSlot::new(fixture.weekday, fixture.part));
+        self.fixtures = fixtures;
+        self
     }
 
     pub const fn from(&self) -> Date {
@@ -284,6 +343,11 @@ impl TrainingPattern {
 
     pub const fn slots(&self) -> &BTreeMap<TrainingSlot, SlotLength> {
         &self.slots
+    }
+
+    /// Monday first.
+    pub fn fixtures(&self) -> &[Fixture] {
+        &self.fixtures
     }
 }
 
@@ -712,6 +776,24 @@ impl Diary {
             .filter(|(slot, _)| slot.weekday == date.weekday())
             .map(|(slot, length)| (*slot, *length))
             .collect()
+    }
+
+    /// The fixtures on a date: the pattern's, **whatever an alteration states**.
+    ///
+    /// An alteration changes when the operator is free, and a fixture is not
+    /// free time. "Padel on Sunday" moved the Sunday ride to Saturday afternoon
+    /// because of padel, not instead of it (#996).
+    pub fn fixtures_on(&self, date: Date) -> Vec<Fixture> {
+        self.pattern_on(date)
+            .map(|pattern| {
+                pattern
+                    .fixtures()
+                    .iter()
+                    .filter(|fixture| fixture.weekday == date.weekday())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The pattern in force on a date, before any alteration.

@@ -31,7 +31,7 @@ use configurator::{scheduling, store::Store};
 use domain::{
     normalised::OperatorZone,
     planner::Limits,
-    schedule::{PartOfDay, SlotLength, TrainingSlot},
+    schedule::{Fixture, FixtureName, PartOfDay, SlotLength, TrainingSlot},
 };
 use jiff::civil::{Date, Weekday};
 
@@ -185,6 +185,48 @@ fn ask_slots(
     Ok(slots)
 }
 
+/// The week's fixtures (#996): padel on Sunday evening, and the like.
+fn ask_fixtures() -> Result<Vec<Fixture>, Failure> {
+    let mut fixtures = Vec::new();
+    if !yes(&ask(
+        "Is anything fixed in the week that tires you, such as padel? [no] ",
+    )?) {
+        return Ok(fixtures);
+    }
+    println!("  one at a time; an empty day finishes");
+    loop {
+        let weekday = ask_until("  which day? ", |typed| {
+            if typed.is_empty() {
+                return Ok(None);
+            }
+            WEEKDAYS
+                .iter()
+                .find(|(_, name)| name.eq_ignore_ascii_case(typed))
+                .map(|(weekday, _)| Some(*weekday))
+                .ok_or_else(|| format!("{typed:?} is not a day of the week"))
+        })?;
+        let Some(weekday) = weekday else {
+            return Ok(fixtures);
+        };
+        let part = ask_until("  m, a or e? ", |typed| {
+            let parts = parse_parts(typed)?;
+            let mut parts = parts.into_iter();
+            match (parts.next(), parts.next()) {
+                (Some(part), None) => Ok(part),
+                _ => Err("one part of the day: m, a or e".to_owned()),
+            }
+        })?;
+        let name = ask_until("  what is it? ", |typed| {
+            FixtureName::try_from(typed).map_err(|error| error.to_string())
+        })?;
+        fixtures.push(Fixture {
+            weekday,
+            part,
+            name,
+        });
+    }
+}
+
 /// The weekdays the use case asks about for a run of days, named.
 fn covered_weekdays(start: Date, days: NonZeroU8) -> Vec<(Weekday, &'static str)> {
     weekdays(start, days)
@@ -229,7 +271,8 @@ pub async fn add(store: &Store) -> Result<(), Failure> {
         "Which parts of each day do you have room to train?",
         &WEEKDAYS,
     )?;
-    let pattern = scheduling::add(store, from, zone, slots)
+    let fixtures = ask_fixtures()?;
+    let pattern = scheduling::add(store, from, zone, slots, fixtures)
         .await
         .map_err(refused)?;
 
