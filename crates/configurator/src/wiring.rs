@@ -380,12 +380,12 @@ async fn inputs_now(
     // Hevy's sessions read its exercise catalogue too (#1008), so a listing
     // that changes what a template passes through as moves the layer.
     let catalogue = if known.name().as_str() == HevyWorkoutLandingStore::STREAM {
-        format!("; {}", hevy_exercises(store).await?.terms())
+        format!("{}; ", hevy_exercises(store).await?.terms())
     } else {
         String::new()
     };
     Ok(DerivedFrom::from(format!(
-        "version {version}; records {records}; zone {zones}{catalogue}"
+        "version {version}; records {records}; {catalogue}zone {zones}"
     )))
 }
 
@@ -1988,12 +1988,22 @@ pub async fn list_hevy_exercises(
         .map_err(|error| WiringError::Listing {
             detail: error.to_string(),
         })?;
-    store
-        .adapter(SqliteHevyExerciseStore::new)
-        .call("SqliteHevyExerciseStore::record", |exercises| {
+    // **It moves the catalogue, whatever step it runs in.** It is called from
+    // inside a derivation's step, which declares that it writes the derived
+    // layer and nothing else, so a commit there would leave the catalogue
+    // read before it held, and the derivation run again would read the
+    // catalogue it had already found wanting (#830).
+    let catalogue = [application::graph::Node::Interpretive(
+        application::graph::Interpretive::HevyExercises,
+    )];
+    let exercises = store.adapter(SqliteHevyExerciseStore::new);
+    infrastructure::moving(
+        catalogue.into(),
+        exercises.call("SqliteHevyExerciseStore::record", |exercises| {
             exercises.record(&listed, jiff::Timestamp::now())
-        })
-        .await?;
+        }),
+    )
+    .await?;
     Ok(listed.len())
 }
 
