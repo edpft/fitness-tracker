@@ -29,9 +29,11 @@ fn rep_sets(workouts: &[GymWorkout]) -> Vec<(RepsExercise, Set<RepCount>)> {
     let mut found = Vec::new();
     for workout in workouts {
         for exercise in workout.exercises() {
-            if let PerformedExercise::ForReps { exercise, sets } = exercise {
+            if let PerformedExercise::ForReps { exercise, sets } = exercise
+                && let Some(exercise) = exercise.ours()
+            {
                 for set in sets.iter() {
-                    found.push((*exercise, *set));
+                    found.push((exercise, *set));
                 }
             }
         }

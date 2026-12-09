@@ -15,7 +15,12 @@
 use crate::support;
 
 use application::NormalisationError;
-use domain::normalised::RefusalReason;
+use domain::{
+    gym::{Load, PerformedExercise},
+    measure::Kg,
+    normalised::RefusalReason,
+};
+use infrastructure::hevy::{HevyExercise, HevyExercises};
 use support::{corpus, derived};
 
 /// The record already in raw: a tombstone for a workout never landed.
@@ -198,10 +203,10 @@ fn a_re_serving_supersedes_rather_than_composing() {
 
 /// Scenario 9. FR-017 and the one exception to FR-024.
 ///
-/// A template the mapping does not cover is a gap in *our* vocabulary, not a
-/// problem with the data — so it stops the run naming itself, and nothing is
-/// written. The previous derivation is left standing rather than half-replaced,
-/// which is what the single transaction is for.
+/// A template neither the mapping nor Hevy's catalogue holds stops the run
+/// naming itself, and nothing is written, so the run that drives it lists the
+/// catalogue (#1008). The previous derivation is left standing rather than
+/// half-replaced, which is what the single transaction is for.
 #[test]
 fn an_unmapped_template_stops_the_run_and_writes_nothing() {
     let Ok(fixture) = corpus::derivation() else {
@@ -222,4 +227,102 @@ fn an_unmapped_template_stops_the_run_and_writes_nothing() {
         Err(other) => panic!("the run failed for the wrong reason: {other}"),
         Ok(_) => panic!("an unmapped template must not translate around the gap"),
     }
+}
+
+/// The catalogue as a listing of `templates`, listed at `listed`.
+fn catalogue(templates: &[(&str, &str, &str)], listed: Option<&str>) -> HevyExercises {
+    HevyExercises::new(
+        templates.iter().map(|(id, title, kind)| HevyExercise {
+            id: (*id).to_owned(),
+            title: (*title).to_owned(),
+            kind: (*kind).to_owned(),
+        }),
+        listed.and_then(|listed| listed.parse().ok()),
+    )
+}
+
+/// #1008: a template none of ours is mapped to passes through under the name
+/// Hevy's catalogue gives it, and its workout is written.
+#[test]
+fn a_template_the_catalogue_holds_passes_through_under_its_name() {
+    let Ok(fixture) = corpus::derivation() else {
+        panic!("the corpus fixture loads")
+    };
+    let Ok(with_new) = corpus::with_unmapped_template(&fixture, "NEW00001") else {
+        panic!("the synthetic record builds")
+    };
+    let exercises = catalogue(&[("NEW00001", "Landmine Press", "weight_reps")], None);
+
+    let Ok(outcome) = corpus::block_on(with_new.run_with(exercises)) else {
+        panic!("a runtime is available")
+    };
+    let Ok(produced) = outcome else {
+        panic!("a catalogued template does not stop the run")
+    };
+    let Some(workout) = corpus::workout_starting(&produced, "synthetic-unmapped") else {
+        panic!("the workout naming it is written")
+    };
+    let Some(PerformedExercise::ForReps { exercise, sets }) = workout.exercises().next() else {
+        panic!("its one exercise is counted in reps")
+    };
+    let Some(source) = exercise.source() else {
+        panic!("it is Hevy's exercise, not one of ours")
+    };
+    assert_eq!(source.id.as_str(), "NEW00001");
+    assert_eq!(
+        exercise.name(),
+        "Landmine Press",
+        "the catalogue's name, not the workout's"
+    );
+    assert_eq!(sets.first().load, Load::absolute(Kg::from_grams(60_000)));
+}
+
+/// #1008: a template a listing made after the record was served still does not
+/// hold — a custom exercise deleted after it was used — refuses its entry
+/// rather than stopping the run a second time.
+#[test]
+fn a_template_a_later_listing_does_not_hold_is_refused() {
+    let Ok(fixture) = corpus::derivation() else {
+        panic!("the corpus fixture loads")
+    };
+    let Ok(with_gone) = corpus::with_unmapped_template(&fixture, "GONE0001") else {
+        panic!("the synthetic record builds")
+    };
+    let exercises = catalogue(&[], Some("2100-01-01T00:00:00Z"));
+
+    let Ok(outcome) = corpus::block_on(with_gone.run_with(exercises)) else {
+        panic!("a runtime is available")
+    };
+    let Ok(produced) = outcome else {
+        panic!("a template the catalogue no longer holds does not stop the run")
+    };
+    assert!(
+        produced.refusals.iter().any(|refusal| refusal.reason
+            == RefusalReason::Uncatalogued {
+                exercise: "GONE0001".to_owned()
+            }),
+        "{:?}",
+        produced.refusals
+    );
+}
+
+/// #1008: a listing older than the record proves nothing about the template, so
+/// the run still stops and lists again.
+#[test]
+fn a_listing_older_than_the_record_still_stops_the_run() {
+    let Ok(fixture) = corpus::derivation() else {
+        panic!("the corpus fixture loads")
+    };
+    let Ok(with_new) = corpus::with_unmapped_template(&fixture, "NEW00002") else {
+        panic!("the synthetic record builds")
+    };
+    let exercises = catalogue(&[], Some("2000-01-01T00:00:00Z"));
+
+    let Ok(outcome) = corpus::block_on(with_new.run_with(exercises)) else {
+        panic!("a runtime is available")
+    };
+    assert!(
+        matches!(outcome, Err(NormalisationError::UnmappedExercise { ref template_id, .. }) if template_id == "NEW00002"),
+        "the run names the template to list for"
+    );
 }

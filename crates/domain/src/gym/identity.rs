@@ -262,7 +262,7 @@ mod tests {
             NonEmpty::of(
                 CanonicalItem::exercise(CanonicalExercise::ForReps {
                     identified: Attributed::new(
-                        Identified::Recorded(RepsExercise::BackSquatBarbell),
+                        Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
                         NormalisedSessionId::FIRST,
                     ),
                     sets: NonEmpty::new(sets).expect("sets"),

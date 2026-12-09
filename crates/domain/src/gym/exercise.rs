@@ -973,3 +973,141 @@ impl fmt::Display for Description {
         }
     }
 }
+
+/// Why a source's exercise could not be named.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("a source's exercise needs an identifier and a name, and this one had {what} blank")]
+pub struct BlankSourceExercise {
+    what: &'static str,
+}
+
+/// What a source calls one of its exercises, as stable as the source keeps it.
+///
+/// **Opaque, and only ever compared.** It is whatever the source keys its
+/// exercises on — Hevy's template id — and nothing reads meaning into it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceExerciseId(String);
+
+impl TryFrom<String> for SourceExerciseId {
+    type Error = BlankSourceExercise;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(BlankSourceExercise {
+                what: "the identifier",
+            });
+        }
+        Ok(Self(value.to_owned()))
+    }
+}
+
+crate::newtype::string_name!(SourceExerciseId, BlankSourceExercise);
+
+/// The name a source gives one of its exercises.
+///
+/// **A name, never an identity.** Sources rename exercises in place, so two
+/// names can be one exercise; [`SourceExerciseId`] is what says which.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceExerciseName(String);
+
+impl TryFrom<String> for SourceExerciseName {
+    type Error = BlankSourceExercise;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(BlankSourceExercise { what: "the name" });
+        }
+        Ok(Self(value.to_owned()))
+    }
+}
+
+crate::newtype::string_name!(SourceExerciseName, BlankSourceExercise);
+
+/// An exercise in a source's terms, which none of ours is mapped to yet.
+///
+/// **§ 8's passthrough.** Mapping defaults to passthrough, so an exercise the
+/// vocabulary does not cover enters the record as the source named it rather
+/// than stopping the run. The operator, 2026-12-08, on Hevy's: *"Use Hevy's
+/// name"* (#1008). Once he rules what it is, a mapping ships and the record is
+/// derived again in our terms.
+///
+/// **Identity is the source's identifier, and the name is only read.** It is
+/// never prescribed and never the same exercise as another source's.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceExercise {
+    pub id: SourceExerciseId,
+    pub name: SourceExerciseName,
+}
+
+impl fmt::Display for SourceExercise {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name.as_str())
+    }
+}
+
+/// An exercise named in our vocabulary, or passed through in a source's terms.
+///
+/// `E` is the vocabulary of the measure, so a passed-through exercise is
+/// counted in reps, a duration or a distance exactly as one of ours is, and a
+/// set still cannot disagree with its exercise.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Named<E> {
+    /// One of ours.
+    Ours(E),
+    /// The source's, under its own name (§ 8).
+    Source(SourceExercise),
+}
+
+impl<E: Copy> Named<E> {
+    /// Ours, where it is ours. `None` for a source's exercise, which nothing
+    /// that works in our vocabulary — a prescription, a lift's history — reads.
+    pub const fn ours(&self) -> Option<E> {
+        match self {
+            Self::Ours(exercise) => Some(*exercise),
+            Self::Source(_) => None,
+        }
+    }
+
+    /// The source's exercise, where it is one.
+    pub const fn source(&self) -> Option<&SourceExercise> {
+        match self {
+            Self::Ours(_) => None,
+            Self::Source(exercise) => Some(exercise),
+        }
+    }
+}
+
+impl<E: fmt::Display> fmt::Display for Named<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ours(exercise) => write!(f, "{exercise}"),
+            Self::Source(exercise) => write!(f, "{exercise}"),
+        }
+    }
+}
+
+impl<E> From<E> for Named<E> {
+    fn from(exercise: E) -> Self {
+        Self::Ours(exercise)
+    }
+}
+
+macro_rules! named_name {
+    ($($vocabulary:ty),+) => {
+        $(
+            impl Named<$vocabulary> {
+                /// The name a person would read: ours, or the source's own.
+                pub fn name(&self) -> &str {
+                    match self {
+                        Self::Ours(exercise) => exercise.name(),
+                        Self::Source(exercise) => exercise.name.as_str(),
+                    }
+                }
+            }
+        )+
+    };
+}
+
+named_name!(RepsExercise, DurationExercise, DistanceExercise);

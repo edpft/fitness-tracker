@@ -17,15 +17,17 @@
 //! translation never guesses which repair was meant (§ 37). A refused set does
 //! not cost its exercise; a refused exercise does not cost its workout; a
 //! refused grouping does not cost its members, which fall back to being
-//! ordinary items in the order the record gave them. The one thing that stops
-//! the run is a template the mapping does not cover — a defect in our own
-//! vocabulary rather than in the data.
+//! ordinary items in the order the record gave them. A template the mapping does
+//! not cover passes through under the name Hevy's catalogue gives it (§ 8,
+//! #1008); the one thing that stops the run is a template the catalogue, as
+//! last listed, does not hold either, so the run lists it again.
 
 use application::{NormalisationError, Translation, ports::Translator};
 use domain::{
     gym::{
-        GymWorkout, Load, Performed, PerformedExercise, PerformedGymSession, Rir, Set, SetKind,
-        SignedKg, Superset, WorkoutItem, exercise::Exercise,
+        DistanceExercise, DurationExercise, GymWorkout, Load, Named, Performed, PerformedExercise,
+        PerformedGymSession, RepsExercise, Rir, Set, SetKind, SignedKg, Superset, WorkoutItem,
+        exercise::Exercise,
     },
     landing::{EventKind, LandedRecord},
     measure::{Distance, Duration, Kg, Metres, PositiveDuration, RepCount},
@@ -41,22 +43,86 @@ use jiff::Timestamp;
 
 use super::{
     account::SessionAccount,
+    exercises::{Counted, HevyExercises},
     mapping::{LoadReading, Mapped, lookup},
     payload::{ExerciseEntry, PerformedSet, Workout, WorkoutEnvelope, number},
 };
 
 /// The Hevy adapter's translator.
 ///
-/// It holds nothing — no connection, no cache, and the zone arrives per call,
-/// so the same translator answers for any declared configuration and a test
-/// can pin both sides of a switchover without building two of them.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct HevySessionTranslator;
+/// It holds no connection, and the zone arrives per call, so the same
+/// translator answers for any declared configuration and a test can pin both
+/// sides of a switchover without building two of them.
+///
+/// **It holds Hevy's exercise catalogue** (#1008), an interpretive parameter
+/// read before the derivation, so a template none of ours is mapped to passes
+/// through under the name the catalogue gives it. [`Default`] is the catalogue
+/// never listed.
+#[derive(Debug, Clone, Default)]
+pub struct HevySessionTranslator {
+    exercises: HevyExercises,
+}
+
+impl HevySessionTranslator {
+    pub const fn new(exercises: HevyExercises) -> Self {
+        Self { exercises }
+    }
+}
+
+/// An entry's exercise, in the measure it is counted in, and how its weight
+/// reads: one of ours from the mapping, or Hevy's from its catalogue.
+#[derive(Debug, Clone)]
+enum Placed {
+    Reps(Named<RepsExercise>),
+    Duration(Named<DurationExercise>),
+    Distance(Named<DistanceExercise>),
+}
+
+impl Placed {
+    /// Ours, for a refusal to name. A source's exercise has no key of ours.
+    const fn ours(&self) -> Option<Exercise> {
+        match self {
+            Self::Reps(exercise) => match exercise.ours() {
+                Some(exercise) => Some(Exercise::Reps(exercise)),
+                None => None,
+            },
+            Self::Duration(exercise) => match exercise.ours() {
+                Some(exercise) => Some(Exercise::Duration(exercise)),
+                None => None,
+            },
+            Self::Distance(exercise) => match exercise.ours() {
+                Some(exercise) => Some(Exercise::Distance(exercise)),
+                None => None,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Reading {
+    placed: Placed,
+    load: LoadReading,
+}
+
+impl From<Mapped> for Reading {
+    fn from(mapped: Mapped) -> Self {
+        let placed = match mapped.exercise {
+            Exercise::Reps(exercise) => Placed::Reps(Named::Ours(exercise)),
+            Exercise::Duration(exercise) => Placed::Duration(Named::Ours(exercise)),
+            Exercise::Distance(exercise) => Placed::Distance(Named::Ours(exercise)),
+        };
+        Self {
+            placed,
+            load: mapped.load,
+        }
+    }
+}
 
 impl Translator for HevySessionTranslator {
     type Account = SessionAccount;
     type Entity = PerformedGymSession;
-    const VERSION: u32 = 1;
+    /// 2: an exercise is ours or Hevy's (#1008).
+    const VERSION: u32 = 2;
 
     fn translate(
         &self,
@@ -113,7 +179,7 @@ impl Translator for HevySessionTranslator {
 
         for record in account.workouts().iter() {
             let mut scribe = Scribe::new(record);
-            match Self::workout(record, zones, &mut scribe)? {
+            match self.workout(record, zones, &mut scribe)? {
                 Some(workout) => workouts.push(workout),
                 None => refused = true,
             }
@@ -147,6 +213,7 @@ impl HevySessionTranslator {
     /// Every `None` path notes at least one refusal, which is what lets the
     /// caller refuse the session without inventing a reason for it.
     fn workout(
+        &self,
         record: &LandedRecord,
         zones: &StatedZones,
         scribe: &mut Scribe,
@@ -184,7 +251,7 @@ impl HevySessionTranslator {
             return Ok(None);
         };
 
-        let items = Self::items(&workout.exercises, scribe, record)?;
+        let items = self.items(&workout.exercises, scribe, record)?;
         let Ok(items) = NonEmpty::new(items) else {
             // A workout whose every entry refused. The entry-level reasons are
             // already on the scribe; this only covers a record with no entries
@@ -269,6 +336,7 @@ impl HevySessionTranslator {
 
     /// The workout's ordered items, with groupings resolved.
     fn items(
+        &self,
         entries: &[ExerciseEntry<'_>],
         scribe: &mut Scribe,
         record: &LandedRecord,
@@ -280,7 +348,7 @@ impl HevySessionTranslator {
         let mut pending_group: Option<u32> = None;
 
         for entry in entries {
-            let Some(exercise) = Self::entry(entry, scribe, record)? else {
+            let Some(exercise) = self.entry(entry, scribe, record)? else {
                 // A refused entry ends any run it was part of, because the
                 // members either side of it are no longer back to back.
                 flush(&mut items, &mut pending, &mut pending_group);
@@ -307,30 +375,93 @@ impl HevySessionTranslator {
 
     /// One exercise entry with its sets, or nothing if none of them survived.
     fn entry(
+        &self,
         entry: &ExerciseEntry<'_>,
         scribe: &mut Scribe,
         record: &LandedRecord,
     ) -> Result<Option<PerformedExercise>, NormalisationError> {
-        let Some(mapped) = lookup(&entry.exercise_template_id) else {
-            // The one failure that is ours rather than the data's. Naming the
-            // identifier is the whole point: it is a gap in the vocabulary to
-            // go and fill, so nothing translates around it.
-            return Err(NormalisationError::UnmappedExercise {
-                template_id: entry.exercise_template_id.clone(),
-                source_record_id: record.source_record_id().as_str().to_owned(),
-            });
+        let Some(reading) = self.place(entry, scribe, record)? else {
+            return Ok(None);
         };
 
         if entry.sets.is_empty() {
             scribe.note_for(
                 RefusalLocus::Entry { entry: entry.index },
-                Some(mapped.exercise),
+                reading.placed.ours(),
                 RefusalReason::NoSetsInEntry,
             );
             return Ok(None);
         }
 
-        Ok(Self::sets(entry, mapped, scribe))
+        Ok(Self::sets(entry, reading, scribe))
+    }
+
+    /// Which exercise an entry is, and how its weight reads.
+    ///
+    /// **Ours where the mapping holds the template, Hevy's where only the
+    /// catalogue does** (§ 8's passthrough, #1008). A template neither holds
+    /// stops the derivation naming itself, so the run lists the catalogue and
+    /// derives again — unless the catalogue was listed after this record was
+    /// served and still did not hold it, which is a custom exercise deleted
+    /// after it was used, and only that entry is refused.
+    fn place(
+        &self,
+        entry: &ExerciseEntry<'_>,
+        scribe: &mut Scribe,
+        record: &LandedRecord,
+    ) -> Result<Option<Reading>, NormalisationError> {
+        let template = &entry.exercise_template_id;
+        if let Some(mapped) = lookup(template) {
+            return Ok(Some(Reading::from(mapped)));
+        }
+        let locus = RefusalLocus::Entry { entry: entry.index };
+        let Some(listed) = self.exercises.get(template) else {
+            let listed_since = self
+                .exercises
+                .listed()
+                .is_some_and(|listed| listed >= record.record().fetched_at().as_timestamp());
+            if listed_since {
+                scribe.note_for(
+                    locus,
+                    None,
+                    RefusalReason::Uncatalogued {
+                        exercise: template.clone(),
+                    },
+                );
+                return Ok(None);
+            }
+            return Err(NormalisationError::UnmappedExercise {
+                template_id: template.clone(),
+                source_record_id: record.source_record_id().as_str().to_owned(),
+            });
+        };
+        let (Some(counted), Some(exercise)) = (listed.counted(), listed.exercise()) else {
+            scribe.note_for(
+                locus,
+                None,
+                RefusalReason::Unmodelled {
+                    detail: format!(
+                        "Hevy's exercise {template} ({:?}), of type {:?},",
+                        listed.title, listed.kind
+                    ),
+                },
+            );
+            return Ok(None);
+        };
+        Ok(Some(match counted {
+            Counted::Reps(load) => Reading {
+                placed: Placed::Reps(Named::Source(exercise)),
+                load,
+            },
+            Counted::Duration(load) => Reading {
+                placed: Placed::Duration(Named::Source(exercise)),
+                load,
+            },
+            Counted::Distance(load) => Reading {
+                placed: Placed::Distance(Named::Source(exercise)),
+                load,
+            },
+        }))
     }
 
     /// The entry's sets, in the measure its exercise is counted in.
@@ -341,24 +472,25 @@ impl HevySessionTranslator {
     /// impossible to build rather than something to check for.
     fn sets(
         entry: &ExerciseEntry<'_>,
-        mapped: Mapped,
+        reading: Reading,
         scribe: &mut Scribe,
     ) -> Option<PerformedExercise> {
-        match mapped.exercise {
-            Exercise::Reps(exercise) => {
-                let sets = Self::collect(entry, mapped, scribe, reps_of);
+        let (ours, load) = (reading.placed.ours(), reading.load);
+        match reading.placed {
+            Placed::Reps(exercise) => {
+                let sets = Self::collect(entry, ours, load, scribe, reps_of);
                 NonEmpty::new(sets)
                     .ok()
                     .map(|sets| PerformedExercise::ForReps { exercise, sets })
             }
-            Exercise::Duration(exercise) => {
-                let sets = Self::collect(entry, mapped, scribe, duration_of);
+            Placed::Duration(exercise) => {
+                let sets = Self::collect(entry, ours, load, scribe, duration_of);
                 NonEmpty::new(sets)
                     .ok()
                     .map(|sets| PerformedExercise::ForDuration { exercise, sets })
             }
-            Exercise::Distance(exercise) => {
-                let sets = Self::collect(entry, mapped, scribe, distance_of);
+            Placed::Distance(exercise) => {
+                let sets = Self::collect(entry, ours, load, scribe, distance_of);
                 NonEmpty::new(sets)
                     .ok()
                     .map(|sets| PerformedExercise::ForDistance { exercise, sets })
@@ -373,7 +505,8 @@ impl HevySessionTranslator {
     /// asked once here rather than four times above.
     fn collect<M>(
         entry: &ExerciseEntry<'_>,
-        mapped: Mapped,
+        ours: Option<Exercise>,
+        load: LoadReading,
         scribe: &mut Scribe,
         measure_of: fn(&PerformedSet<'_>) -> Result<Performed<M>, RefusalReason>,
     ) -> Vec<Set<M>> {
@@ -383,9 +516,9 @@ impl HevySessionTranslator {
                 entry: entry.index,
                 set: set.index,
             };
-            match Self::one_set(set, mapped, measure_of) {
+            match Self::one_set(set, load, measure_of) {
                 Ok(translated_set) => translated.push(translated_set),
-                Err(reason) => scribe.note_for(locus, Some(mapped.exercise), reason),
+                Err(reason) => scribe.note_for(locus, ours, reason),
             }
         }
         translated
@@ -393,11 +526,11 @@ impl HevySessionTranslator {
 
     fn one_set<M>(
         set: &PerformedSet<'_>,
-        mapped: Mapped,
+        load: LoadReading,
         measure_of: fn(&PerformedSet<'_>) -> Result<Performed<M>, RefusalReason>,
     ) -> Result<Set<M>, RefusalReason> {
         Ok(Set {
-            load: load_of(set, mapped.load)?,
+            load: load_of(set, load)?,
             // The outcome comes from the measure reader, because the sentinel that
             // distinguishes a failed attempt *is* a measure: zero repetitions.
             // Only the repetition reader has one; a hold of no seconds and a run
@@ -620,8 +753,11 @@ fn flush(
 }
 
 /// Nothing beyond the accounts it is handed (#809).
+/// Hevy's exercise catalogue, which it is handed (#809, #1008).
 impl application::Input for HevySessionTranslator {
     fn reads() -> application::Reads {
-        application::Reads::default()
+        application::Reads::of([application::Node::Interpretive(
+            application::Interpretive::HevyExercises,
+        )])
     }
 }

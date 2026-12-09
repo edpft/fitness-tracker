@@ -148,7 +148,7 @@ fn session(
     };
     let squat = CanonicalExercise::ForReps {
         identified: Attributed::new(
-            Identified::Recorded(RepsExercise::FrontSquatBarbell),
+            Identified::Recorded(RepsExercise::FrontSquatBarbell.into()),
             stands_on,
         ),
         sets: NonEmpty::of(first.clone(), rest.to_vec()),

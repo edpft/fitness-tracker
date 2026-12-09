@@ -240,6 +240,9 @@ pub enum Authored {
 pub enum Interpretive {
     /// The zones stated over time, which place an observation's day.
     Zones,
+    /// Hevy's exercise catalogue, as listed over time: what an exercise none of
+    /// ours is mapped to is called and counted in (#1008).
+    HevyExercises,
 }
 
 /// What programming consults about the world it is run in (§ 14).

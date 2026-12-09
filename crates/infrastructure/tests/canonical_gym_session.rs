@@ -167,7 +167,10 @@ fn a_merged_session_round_trips_field_by_field() {
         let store = SqliteCanonicalGymSessionStore::new(pool.clone());
 
         let deadlift = CanonicalExercise::ForReps {
-            identified: Attributed::new(Identified::Recorded(RepsExercise::DeadliftBarbell), sheet),
+            identified: Attributed::new(
+                Identified::Recorded(RepsExercise::DeadliftBarbell.into()),
+                sheet,
+            ),
             sets: NonEmpty::of(
                 merged_set(4, sheet, 63_000, watch).expect("a set"),
                 vec![merged_set(4, sheet, 65_000, watch).expect("a set")],
@@ -231,11 +234,14 @@ fn a_superset_and_a_guess_both_round_trip() {
         let store = SqliteCanonicalGymSessionStore::new(pool.clone());
 
         let thrusters = CanonicalExercise::ForReps {
-            identified: Attributed::new(Identified::Recorded(RepsExercise::ThrusterDumbbell), log),
+            identified: Attributed::new(
+                Identified::Recorded(RepsExercise::ThrusterDumbbell.into()),
+                log,
+            ),
             sets: NonEmpty::of(logged_set(10, 20_000, log).expect("a set"), vec![]),
         };
         let burpees = CanonicalExercise::ForReps {
-            identified: Attributed::new(Identified::Recorded(RepsExercise::Burpee), log),
+            identified: Attributed::new(Identified::Recorded(RepsExercise::Burpee.into()), log),
             sets: NonEmpty::of(logged_set(10, 0, log).expect("a set"), vec![]),
         };
         let guessed = CanonicalExercise::ForReps {
@@ -307,7 +313,7 @@ fn a_replacement_replaces_and_reads_oldest_first() {
                 NonEmpty::of(
                     CanonicalItem::exercise(CanonicalExercise::ForReps {
                         identified: Attributed::new(
-                            Identified::Recorded(RepsExercise::BackSquatBarbell),
+                            Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
                             normalised_session,
                         ),
                         sets: NonEmpty::of(
@@ -377,7 +383,7 @@ fn a_reading_spanning_a_replacement_sees_the_layer_it_began_on() {
                 NonEmpty::of(
                     CanonicalItem::exercise(CanonicalExercise::ForReps {
                         identified: Attributed::new(
-                            Identified::Recorded(RepsExercise::FrontSquatBarbell),
+                            Identified::Recorded(RepsExercise::FrontSquatBarbell.into()),
                             normalised_session,
                         ),
                         sets: NonEmpty::of(
@@ -451,7 +457,10 @@ fn a_session_is_listed_by_its_counts_and_averages() {
         let store = SqliteCanonicalGymSessionStore::new(pool.clone());
 
         let deadlift = CanonicalExercise::ForReps {
-            identified: Attributed::new(Identified::Recorded(RepsExercise::DeadliftBarbell), sheet),
+            identified: Attributed::new(
+                Identified::Recorded(RepsExercise::DeadliftBarbell.into()),
+                sheet,
+            ),
             sets: NonEmpty::of(
                 merged_set(4, sheet, 63_000, watch).expect("a set"),
                 vec![merged_set(4, sheet, 65_000, watch).expect("a set")],
@@ -459,7 +468,7 @@ fn a_session_is_listed_by_its_counts_and_averages() {
         };
         let squat = CanonicalExercise::ForReps {
             identified: Attributed::new(
-                Identified::Recorded(RepsExercise::BackSquatBarbell),
+                Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
                 sheet,
             ),
             sets: NonEmpty::of(merged_set(5, sheet, 80_000, watch).expect("a set"), vec![]),
@@ -612,7 +621,7 @@ fn a_rebuilt_set_keeps_its_id_by_its_source_sets() {
                 NonEmpty::of(
                     CanonicalItem::exercise(CanonicalExercise::ForReps {
                         identified: Attributed::new(
-                            Identified::Recorded(RepsExercise::BackSquatBarbell),
+                            Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
                             log,
                         ),
                         sets: NonEmpty::new(sets).expect("sets"),
@@ -689,7 +698,7 @@ fn rebuilding_one_day_keeps_its_ids_and_leaves_the_others() {
                 NonEmpty::of(
                     CanonicalItem::exercise(CanonicalExercise::ForReps {
                         identified: Attributed::new(
-                            Identified::Recorded(RepsExercise::BackSquatBarbell),
+                            Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
                             log,
                         ),
                         sets: NonEmpty::of(set, vec![]),
@@ -747,7 +756,7 @@ fn two_squat_sets(log: NormalisedSessionId) -> Result<CanonicalGymSession, Failu
         NonEmpty::of(
             CanonicalItem::exercise(CanonicalExercise::ForReps {
                 identified: Attributed::new(
-                    Identified::Recorded(RepsExercise::BackSquatBarbell),
+                    Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
                     log,
                 ),
                 sets: NonEmpty::new(sets)?,

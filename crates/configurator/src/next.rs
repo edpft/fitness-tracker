@@ -349,6 +349,7 @@ async fn over(
         normalised: Layers {
             store: store.clone(),
             zone: zone.clone(),
+            hevy: access::hevy_routines(known(Discipline::Gym)?.delivers_to(), credentials).ok(),
         },
         canonical: canonical(store),
         graph: crate::graph::graph().clone(),
@@ -604,6 +605,10 @@ impl Clock for Fetches {
 struct Layers {
     store: Store,
     zone: OperatorZone,
+    /// Where Hevy's exercise catalogue is listed from, when a workout names a
+    /// template nothing holds (#1008). `None` without a credential, and the
+    /// derivation then stops on it as it always did.
+    hevy: Option<infrastructure::HevyRoutines>,
 }
 
 impl Layers {
@@ -649,14 +654,30 @@ impl NormalisedLayers for Layers {
             other => NormalisationError::Store(unavailable(other)),
         };
         let known = Self::known(stream).map_err(|error| failed(&error))?;
-        match wiring::run(
-            Command::Normalise(self.zone.clone(), Rederivation::Incremental),
-            known,
-            &self.store,
-            &Unreported,
-        )
-        .await
+        let derive = || {
+            wiring::run(
+                Command::Normalise(self.zone.clone(), Rederivation::Incremental),
+                known,
+                &self.store,
+                &Unreported,
+            )
+        };
+        let mut derived = derive().await;
+        // **A template nothing holds is listed for, once, and derived again**
+        // (#1008): the derivation contacts no source, so the run does, and a
+        // template the fresh listing does not hold either is refused rather
+        // than stopping the run a second time.
+        if let (
+            Err(WiringError::Normalisation(NormalisationError::UnmappedExercise { .. })),
+            Some(hevy),
+        ) = (&derived, &self.hevy)
         {
+            wiring::list_hevy_exercises(hevy, &self.store)
+                .await
+                .map_err(|error| failed(&error))?;
+            derived = derive().await;
+        }
+        match derived {
             Ok(Outcome::Derived(summary)) => Ok(*summary),
             Ok(_) => Err(NormalisationError::Store(StoreError::Unavailable {
                 detail: format!("deriving {stream} answered something other than a derivation"),

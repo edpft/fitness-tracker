@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO canonical_gym_exercise (\n            id, session, item_position, position, measure,\n            identified, exercise, movement, implement, identified_normalised_session,\n            source_name\n        )\n        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": []
+  },
+  "hash": "f1e4fa81308d4082a0e73a80feacea70968d5ee77e44387df898668675248f3f"
+}

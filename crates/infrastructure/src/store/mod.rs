@@ -33,6 +33,7 @@ pub mod garmin_landing;
 pub mod garmin_metric_landing;
 pub mod garmin_normalised;
 pub mod gym_mesocycle;
+pub mod hevy_exercise;
 pub mod history;
 pub mod landing;
 mod manual_session;
@@ -111,6 +112,7 @@ pub use garmin_metric_landing::{
 };
 pub use garmin_normalised::{GarminHrvAccountReader, SqliteOvernightHrvStore};
 pub use gym_mesocycle::SqliteGymMesocycleStore;
+pub use hevy_exercise::SqliteHevyExerciseStore;
 pub use history::{SqliteExerciseHistory, SqlitePerformances};
 pub use landing::HevyWorkoutLandingStore;
 pub use myfitnesspal_export_landing::MyFitnessPalExportLandingStore;
@@ -356,4 +358,44 @@ pub(crate) mod table {
     pub const STRESS: Table = Table::named("stress");
     pub const PADEL_SESSION: Table = Table::named("padel_session");
     pub const DEVICE_SIGHTING: Table = Table::named("device_sighting");
+}
+
+/// An exercise as the two columns that hold it: our key, or the source's
+/// identifier beside the source's name (#1008).
+///
+/// **The name is what says which.** A row with no `source_name` holds one of
+/// ours; a row with one holds the source's identifier, which is never parsed
+/// as a key of ours.
+pub(crate) fn named_columns<E: std::fmt::Display>(
+    exercise: &domain::gym::Named<E>,
+) -> (String, Option<String>) {
+    match exercise {
+        domain::gym::Named::Ours(exercise) => (exercise.to_string(), None),
+        domain::gym::Named::Source(exercise) => (
+            exercise.id.as_str().to_owned(),
+            Some(exercise.name.as_str().to_owned()),
+        ),
+    }
+}
+
+/// The exercise two columns hold, as [`named_columns`] wrote it.
+pub(crate) fn named_of<E>(
+    exercise: String,
+    source_name: Option<String>,
+) -> Result<domain::gym::Named<E>, StoreError>
+where
+    E: TryFrom<String>,
+    E::Error: std::fmt::Display,
+{
+    match source_name {
+        None => E::try_from(exercise)
+            .map(domain::gym::Named::Ours)
+            .map_err(|error| corrupt(&error)),
+        Some(name) => Ok(domain::gym::Named::Source(domain::gym::SourceExercise {
+            id: domain::gym::SourceExerciseId::try_from(exercise)
+                .map_err(|error| corrupt(&error))?,
+            name: domain::gym::SourceExerciseName::try_from(name)
+                .map_err(|error| corrupt(&error))?,
+        })),
+    }
 }

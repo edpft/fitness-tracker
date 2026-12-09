@@ -8,6 +8,7 @@
 pub mod account;
 pub mod client;
 pub mod destination;
+pub mod exercises;
 pub mod mapping;
 pub mod page;
 pub mod paging;
@@ -22,6 +23,7 @@ pub mod writable;
 pub use account::{SessionAccount, supersede};
 pub use client::{EVENTS_ENDPOINT, HevyWorkoutEvents};
 pub use destination::{FOLDERS_ENDPOINT, HevyRoutinePreview, HevyRoutines, ROUTINES_ENDPOINT};
+pub use exercises::{HevyExercise, HevyExercises};
 pub use mapping::{LoadReading, Mapped};
 pub use page::parse_page;
 pub use paging::{PageCount, PageNumber};

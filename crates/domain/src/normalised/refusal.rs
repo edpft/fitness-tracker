@@ -101,6 +101,11 @@ pub enum RefusalReason {
     /// normalised, because comparing it against a list we control would make the
     /// source's vocabulary ours.
     UnknownSetKind { kind: String },
+    /// An exercise none of ours is mapped to, which the source's own catalogue
+    /// no longer holds either, listed after the record was served: a custom
+    /// exercise deleted after it was used (#1008). Its name and what it counts
+    /// are nowhere left to read.
+    Uncatalogued { exercise: String },
     /// An intensity outside the eight positions.
     UnrecognisedIntensity { value: String },
     /// A quantity that would not parse, or that the type rejects.
@@ -253,6 +258,7 @@ impl RefusalReason {
             | Self::SingleMemberGrouping
             | Self::NoSetsInEntry
             | Self::UnknownSetKind { .. }
+            | Self::Uncatalogued { .. }
             | Self::UnrecognisedIntensity { .. }
             | Self::UnreadableValue { .. }
             | Self::UnreadablePayload { .. }
@@ -291,6 +297,7 @@ impl RefusalReason {
             Self::SingleMemberGrouping => "single-member-grouping",
             Self::NoSetsInEntry => "no-sets-in-entry",
             Self::UnknownSetKind { .. } => "unknown-set-kind",
+            Self::Uncatalogued { .. } => "uncatalogued",
             Self::UnrecognisedIntensity { .. } => "unrecognised-intensity",
             Self::UnreadableValue { .. } => "unreadable-value",
             Self::NothingTranslatable => "nothing-translatable",
@@ -318,6 +325,7 @@ impl RefusalReason {
     pub fn detail(&self) -> Option<String> {
         match self {
             Self::UnknownSetKind { kind } => Some(kind.clone()),
+            Self::Uncatalogued { exercise } => Some(exercise.clone()),
             Self::UnrecognisedIntensity { value } => Some(value.clone()),
             Self::UnreadablePayload { detail }
             | Self::Unmodelled { detail }
@@ -343,6 +351,11 @@ impl fmt::Display for RefusalReason {
             Self::SingleMemberGrouping => f.write_str("a superset with a single member"),
             Self::NoSetsInEntry => f.write_str("an exercise entry with no sets"),
             Self::UnknownSetKind { kind } => write!(f, "unrecognised set kind {kind:?}"),
+            Self::Uncatalogued { exercise } => write!(
+                f,
+                "exercise {exercise} is mapped to none of ours and the source's catalogue \
+                 no longer holds it"
+            ),
             Self::UnrecognisedIntensity { value } => write!(f, "unrecognised intensity {value:?}"),
             Self::UnreadableValue { field, detail } => write!(f, "unreadable {field}: {detail}"),
             Self::NothingTranslatable => f.write_str("nothing in the record translated"),

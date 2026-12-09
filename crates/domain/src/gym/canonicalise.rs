@@ -410,9 +410,34 @@ fn quiet_stretch(
 /// another — so the nth `back-squat-barbell` of one account corresponds to the
 /// nth of another, and the key alone would merge two separate blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Slot {
-    key: Option<&'static str>,
+struct Slot<'a> {
+    key: Key<'a>,
     occurrence: usize,
+}
+
+/// What an exercise is named, as far as aligning two accounts goes.
+///
+/// **A source's exercise is keyed on the source's identifier**, so it lines up
+/// with that exercise in another serving of the same log and with nothing else:
+/// not with one of ours, and not with what a watch could not name (#1008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key<'a> {
+    /// Nothing named it: a watch's guess that got nowhere, or only described a
+    /// movement.
+    Unnamed,
+    Ours(&'static str),
+    Source(&'a str),
+}
+
+impl<'a> Key<'a> {
+    fn of(exercise: &'a CanonicalExercise) -> Self {
+        if let Some(key) = exercise.exercise_key() {
+            return Self::Ours(key);
+        }
+        exercise
+            .source_exercise()
+            .map_or(Self::Unnamed, |source| Self::Source(source.id.as_str()))
+    }
 }
 
 /// One account's exercises, each with the slot it fills and the item it sits
@@ -421,14 +446,14 @@ struct Flattened<'a> {
     id: NormalisedSessionId,
     recorder: Recorder,
     /// Slot, the exercise, and which of this account's items holds it.
-    exercises: Vec<(Slot, &'a CanonicalExercise, usize)>,
+    exercises: Vec<(Slot<'a>, &'a CanonicalExercise, usize)>,
     /// Which items this account recorded as supersets.
     supersets: Vec<usize>,
 }
 
 impl<'a> Flattened<'a> {
     fn of(account: &'a NormalisedGymSession) -> Self {
-        let mut seen: BTreeMap<Option<&'static str>, usize> = BTreeMap::new();
+        let mut seen: BTreeMap<Key<'a>, usize> = BTreeMap::new();
         let mut exercises = Vec::new();
         let mut supersets = Vec::new();
         for (index, item) in account.items().iter().enumerate() {
@@ -436,7 +461,7 @@ impl<'a> Flattened<'a> {
                 supersets.push(index);
             }
             for exercise in item.exercises() {
-                let key = exercise.exercise_key();
+                let key = Key::of(exercise);
                 let occurrence = seen.entry(key).or_default();
                 exercises.push((
                     Slot {
@@ -457,7 +482,7 @@ impl<'a> Flattened<'a> {
         }
     }
 
-    fn version_of(&self, slot: Slot) -> Option<&'a CanonicalExercise> {
+    fn version_of(&self, slot: Slot<'a>) -> Option<&'a CanonicalExercise> {
         self.exercises
             .iter()
             .find(|(held, _, _)| *held == slot)
@@ -466,7 +491,7 @@ impl<'a> Flattened<'a> {
 
     /// The slots this account performed back to back with `slot`, where it
     /// recorded a superset containing it.
-    fn superset_with(&self, slot: Slot) -> Option<Vec<Slot>> {
+    fn superset_with(&self, slot: Slot<'a>) -> Option<Vec<Slot<'a>>> {
         let (_, _, item) = self
             .exercises
             .iter()
@@ -609,8 +634,8 @@ fn realign_guesses(flattened: &mut [Flattened<'_>]) {
 /// is the visit's; a slot only another account holds goes after it, in that
 /// account's own order. Ties on count go to the lowest id, so the spine does
 /// not depend on the order rows arrived in.
-fn spine(flattened: &[Flattened<'_>]) -> Vec<Slot> {
-    let mut ordered: Vec<&Flattened<'_>> = flattened.iter().collect();
+fn spine<'a>(flattened: &[Flattened<'a>]) -> Vec<Slot<'a>> {
+    let mut ordered: Vec<&Flattened<'a>> = flattened.iter().collect();
     ordered.sort_by_key(|account| {
         (
             std::cmp::Reverse(account.exercises.len()),
@@ -924,10 +949,10 @@ fn name(
     mine: Attributed<Identified, TakenFrom>,
     theirs: &Attributed<Identified, TakenFrom>,
 ) -> Attributed<Identified, TakenFrom> {
-    match (mine.copied().is_recorded(), theirs.copied().is_recorded()) {
+    match (mine.value().is_recorded(), theirs.value().is_recorded()) {
         (true, false) => mine,
-        (false, true) => *theirs,
-        _ if theirs.taken_from() < mine.taken_from() => *theirs,
+        (false, true) => theirs.clone(),
+        _ if theirs.taken_from() < mine.taken_from() => theirs.clone(),
         _ => mine,
     }
 }

@@ -42,16 +42,17 @@ use infrastructure::{
     GarminRacePredictionLandingStore, GarminRespirationLandingStore, GarminSleepAccountReader,
     GarminSleepLandingStore, GarminSleepTranslator, GarminSpo2LandingStore,
     GarminStepsLandingStore, GarminStressLandingStore, GarminStressTranslator,
-    GarminVo2MaxLandingStore, HevySessionAccountReader, HevySessionTranslator, HevyWorkoutEvents,
-    HevyWorkoutLandingStore, MyFitnessPalExportAccountReader, MyFitnessPalExportLandingStore,
-    MyFitnessPalWeighInTranslator, PelotonAccountLandingStore, PelotonRawExtent,
-    PelotonRideDetailLandingStore, PelotonRideLandingStore, PelotonRideSampleLandingStore,
-    PelotonSessionAccountReader, PelotonWorkoutSamples, PelotonWorkouts,
-    SpreadsheetFileAccountReader, SpreadsheetFileLandingStore, SpreadsheetTranslator,
-    SqliteBtwbStore, SqliteCyclingSessionStore, SqliteDailyHeartRateStore, SqliteExtractionRunLog,
-    SqliteGarminActivityStore, SqliteGymSessionStore, SqliteMeasuredGymSessionStore,
-    SqliteMyFitnessPalStore, SqliteNormalisationRunLog, SqliteOvernightHrvStore,
-    SqliteRefusalStore, SqliteRestingHeartRateStore, SqliteResumptionPointStore, SqliteSleepStore,
+    GarminVo2MaxLandingStore, HevyExercises, HevySessionAccountReader, HevySessionTranslator,
+    HevyWorkoutEvents, HevyWorkoutLandingStore, MyFitnessPalExportAccountReader,
+    MyFitnessPalExportLandingStore, MyFitnessPalWeighInTranslator, PelotonAccountLandingStore,
+    PelotonRawExtent, PelotonRideDetailLandingStore, PelotonRideLandingStore,
+    PelotonRideSampleLandingStore, PelotonSessionAccountReader, PelotonWorkoutSamples,
+    PelotonWorkouts, SpreadsheetFileAccountReader, SpreadsheetFileLandingStore,
+    SpreadsheetTranslator, SqliteBtwbStore, SqliteCyclingSessionStore, SqliteDailyHeartRateStore,
+    SqliteExtractionRunLog, SqliteGarminActivityStore, SqliteGymSessionStore,
+    SqliteHevyExerciseStore, SqliteMeasuredGymSessionStore, SqliteMyFitnessPalStore,
+    SqliteNormalisationRunLog, SqliteOvernightHrvStore, SqliteRefusalStore,
+    SqliteRestingHeartRateStore, SqliteResumptionPointStore, SqliteSleepStore,
     SqliteSpreadsheetStore, SqliteStressStore, SqliteWeighInStore, TokenFile,
     WahooFileLandingStore, WithingsAuth, WithingsClient, WithingsEcgLandingStore,
     WithingsEcgSignalLandingStore, WithingsEcgSignals, WithingsEcgs,
@@ -211,6 +212,8 @@ pub enum WiringError {
     NotAFolder { stream: &'static str },
     #[error("{stream} lands, and nothing derives it yet")]
     NothingDerives { stream: &'static str },
+    #[error("listing Hevy's exercise catalogue: {detail}")]
+    Listing { detail: String },
 }
 
 /// Carry out `command` against `known`, with whatever adapters that stream
@@ -374,8 +377,15 @@ async fn inputs_now(
         }
     };
     let zones = stated_zones(store, zone).await?;
+    // Hevy's sessions read its exercise catalogue too (#1008), so a listing
+    // that changes what a template passes through as moves the layer.
+    let catalogue = if known.name().as_str() == HevyWorkoutLandingStore::STREAM {
+        format!("{}; ", hevy_exercises(store).await?.terms())
+    } else {
+        String::new()
+    };
     Ok(DerivedFrom::from(format!(
-        "version {version}; records {records}; zone {zones}"
+        "version {version}; records {records}; {catalogue}zone {zones}"
     )))
 }
 
@@ -1915,11 +1925,12 @@ fn hevy_normalisation(
     store: &Store,
     zones: StatedZones,
     terms: Terms,
+    exercises: HevyExercises,
 ) -> Result<graph::HevyWorkouts, WiringError> {
     Ok(Normalisation::new(
         NormalisationPorts {
             raw: store.try_adapter(HevySessionAccountReader::new)?,
-            translator: HevySessionTranslator,
+            translator: HevySessionTranslator::new(exercises),
             workouts: store.try_adapter(SqliteGymSessionStore::new)?,
             refusals: store
                 .try_adapter_with(SqliteRefusalStore::new, HevyWorkoutLandingStore::STREAM)?,
@@ -1929,6 +1940,71 @@ fn hevy_normalisation(
         zones,
     )
     .under(terms))
+}
+
+/// Hevy's exercise catalogue as it was last listed (#1008).
+pub(crate) async fn hevy_exercises(store: &Store) -> Result<HevyExercises, WiringError> {
+    Ok(store
+        .adapter(SqliteHevyExerciseStore::new)
+        .held(
+            "SqliteHevyExerciseStore::catalogue",
+            String::new(),
+            &application::graph::Reads::of([application::graph::Node::Interpretive(
+                application::graph::Interpretive::HevyExercises,
+            )]),
+            SqliteHevyExerciseStore::catalogue,
+        )
+        .await?)
+}
+
+/// What Hevy's sessions are derived under: the zones, the translation, and the
+/// catalogue a template none of ours is mapped to passes through from (#1008).
+fn hevy_terms(zones: &StatedZones, exercises: &HevyExercises) -> Terms {
+    Terms::from(format!(
+        "version {}; zone {zones}; {}",
+        HevySessionTranslator::VERSION,
+        exercises.terms()
+    ))
+}
+
+/// List Hevy's exercise catalogue and keep it, so a template a workout named
+/// that neither the mapping nor the kept catalogue holds can pass through
+/// (#1008).
+///
+/// **The one place a derivation's run reaches the source**, and only after the
+/// derivation stopped on such a template: `normalise` itself contacts no
+/// source, and this is called by the run that drives it.
+///
+/// # Errors
+///
+/// [`WiringError`] if Hevy cannot be reached or the store will not keep it.
+pub async fn list_hevy_exercises(
+    routines: &infrastructure::HevyRoutines,
+    store: &Store,
+) -> Result<usize, WiringError> {
+    let listed = routines
+        .exercises()
+        .await
+        .map_err(|error| WiringError::Listing {
+            detail: error.to_string(),
+        })?;
+    // **It moves the catalogue, whatever step it runs in.** It is called from
+    // inside a derivation's step, which declares that it writes the derived
+    // layer and nothing else, so a commit there would leave the catalogue
+    // read before it held, and the derivation run again would read the
+    // catalogue it had already found wanting (#830).
+    let catalogue = [application::graph::Node::Interpretive(
+        application::graph::Interpretive::HevyExercises,
+    )];
+    let exercises = store.adapter(SqliteHevyExerciseStore::new);
+    infrastructure::moving(
+        catalogue.into(),
+        exercises.call("SqliteHevyExerciseStore::record", |exercises| {
+            exercises.record(&listed, jiff::Timestamp::now())
+        }),
+    )
+    .await?;
+    Ok(listed.len())
 }
 
 /// The API root and a sign-in for it, from the application's own credential.
@@ -2065,8 +2141,9 @@ async fn hevy_workouts(command: Command, store: &Store) -> Result<Outcome, Wirin
         }
         Command::Normalise(declared, rederivation) => {
             let zones = stated_zones(store, &declared).await?;
-            let terms = terms(&zones, HevySessionTranslator::VERSION);
-            let summary = hevy_normalisation(store, zones, terms)?
+            let exercises = hevy_exercises(store).await?;
+            let terms = hevy_terms(&zones, &exercises);
+            let summary = hevy_normalisation(store, zones, terms, exercises)?
                 .normalise(rederivation)
                 .await?;
             Ok(Outcome::Derived(Box::new(summary)))

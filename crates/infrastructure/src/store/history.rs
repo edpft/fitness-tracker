@@ -322,6 +322,7 @@ impl SqliteExerciseHistory {
             -- otherwise hand back a hold's sets as a lift's.
             WHERE e.measure = 'reps'
               AND e.identified = 'recorded'
+              AND e.source_name IS NULL
               AND e.exercise = ?
               AND st.load_kind IS NOT NULL
               -- What a performed set is (#817): a completed set of either
@@ -463,6 +464,7 @@ impl application::Performances for SqlitePerformances {
              AND st.exercise_position = e.position
             WHERE e.measure = 'reps'
               AND e.identified = 'recorded'
+              AND e.source_name IS NULL
               AND e.exercise IN (SELECT value FROM json_each(?))
               AND COALESCE(c.started_at_utc, c.on_day) >= ?
               AND COALESCE(c.started_at_utc, c.on_day) < ?

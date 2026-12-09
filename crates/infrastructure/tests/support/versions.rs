@@ -86,6 +86,11 @@ const PINNED: &[(&str, u32, &str)] = &[
         "25098948e67da12aee337caebef9cf856ce2b26d9948a232ffe31000d73f2108",
     ),
     (
+        "HevySessionTranslator",
+        2,
+        "b0c1474b7749bdeed0b3182829916be5bbfea8ba84684f474003be97837c0fbb",
+    ),
+    (
         "MyFitnessPalWeighInTranslator",
         1,
         "19da92067ccd927b045f756623e11141a8ea9bdd468f37c0feb6241aa1ed8a66",

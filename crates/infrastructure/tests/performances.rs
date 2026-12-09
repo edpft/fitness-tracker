@@ -74,7 +74,7 @@ fn session(
         domain::canonical::Attributed::edited(Occurred::On(on)),
         NonEmpty::of(
             CanonicalItem::exercise(CanonicalExercise::ForReps {
-                identified: Attributed::new(Identified::Recorded(lift), by),
+                identified: Attributed::new(Identified::Recorded(lift.into()), by),
                 sets: NonEmpty::new(sets)?,
             }),
             vec![],

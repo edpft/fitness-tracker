@@ -177,7 +177,7 @@ fn session(
         return Err("a session records at least one set".into());
     };
     let exercise = CanonicalExercise::ForReps {
-        identified: Attributed::new(Identified::Recorded(lift), stands_on),
+        identified: Attributed::new(Identified::Recorded(lift.into()), stands_on),
         sets: NonEmpty::of(first.clone(), rest.to_vec()),
     };
     Ok(CanonicalGymSession::new(

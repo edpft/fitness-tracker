@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT t.id AS \"id!: String\", t.title AS \"title!: String\",\n                   t.exercise_type AS \"kind!: String\"\n            FROM hevy_exercise_template AS t\n            WHERE t.listed_at = (\n                SELECT max(latest.listed_at) FROM hevy_exercise_template AS latest\n                WHERE latest.id = t.id\n            )\n            ORDER BY t.id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hevy_exercise_template",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "title!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hevy_exercise_template",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "kind!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hevy_exercise_template",
+            "name": "exercise_type"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6d07febc99f707dca5eb1bc2d61ed747e348030cdf6f2321af40207a582db06e"
+}

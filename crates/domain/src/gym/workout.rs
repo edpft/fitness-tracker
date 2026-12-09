@@ -29,7 +29,7 @@ use crate::normalised::StartedAt;
 use crate::sequence::{AtLeastTwo, NonEmpty};
 
 use super::{
-    exercise::{DistanceExercise, DurationExercise, RepsExercise},
+    exercise::{DistanceExercise, DurationExercise, Named, RepsExercise, SourceExercise},
     set::Set,
 };
 
@@ -43,29 +43,52 @@ use super::{
 ///
 /// Which variant this is fixes the measure, so a set and its exercise cannot
 /// disagree and nothing validates the pairing.
+///
+/// **The exercise is ours or the source's** ([`Named`]). A source's exercise
+/// that nothing maps yet is passed through under its own name (§ 8, #1008)
+/// rather than stopping the derivation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PerformedExercise {
     ForReps {
-        exercise: RepsExercise,
+        exercise: Named<RepsExercise>,
         sets: NonEmpty<Set<RepCount>>,
     },
     ForDuration {
-        exercise: DurationExercise,
+        exercise: Named<DurationExercise>,
         sets: NonEmpty<Set<Duration>>,
     },
     ForDistance {
-        exercise: DistanceExercise,
+        exercise: Named<DistanceExercise>,
         sets: NonEmpty<Set<Distance>>,
     },
 }
 
 impl PerformedExercise {
-    /// The exercise's stable key, whichever vocabulary it came from.
-    pub const fn exercise_key(&self) -> &'static str {
+    /// Our stable key for the exercise, whichever vocabulary it came from.
+    /// `None` for a source's exercise, which has no key of ours.
+    pub const fn exercise_key(&self) -> Option<&'static str> {
         match self {
-            Self::ForReps { exercise, .. } => exercise.as_str(),
-            Self::ForDuration { exercise, .. } => exercise.as_str(),
-            Self::ForDistance { exercise, .. } => exercise.as_str(),
+            Self::ForReps { exercise, .. } => match exercise.ours() {
+                Some(exercise) => Some(exercise.as_str()),
+                None => None,
+            },
+            Self::ForDuration { exercise, .. } => match exercise.ours() {
+                Some(exercise) => Some(exercise.as_str()),
+                None => None,
+            },
+            Self::ForDistance { exercise, .. } => match exercise.ours() {
+                Some(exercise) => Some(exercise.as_str()),
+                None => None,
+            },
+        }
+    }
+
+    /// The source's exercise, where it is one rather than ours.
+    pub const fn source_exercise(&self) -> Option<&SourceExercise> {
+        match self {
+            Self::ForReps { exercise, .. } => exercise.source(),
+            Self::ForDuration { exercise, .. } => exercise.source(),
+            Self::ForDistance { exercise, .. } => exercise.source(),
         }
     }
 
@@ -89,7 +112,12 @@ impl PerformedExercise {
 
 impl fmt::Display for PerformedExercise {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} × {}", self.exercise_key(), self.set_count())
+        match self {
+            Self::ForReps { exercise, .. } => write!(f, "{exercise}")?,
+            Self::ForDuration { exercise, .. } => write!(f, "{exercise}")?,
+            Self::ForDistance { exercise, .. } => write!(f, "{exercise}")?,
+        }
+        write!(f, " × {}", self.set_count())
     }
 }
 

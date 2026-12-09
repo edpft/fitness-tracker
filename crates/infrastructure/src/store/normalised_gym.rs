@@ -339,7 +339,8 @@ impl SqliteNormalisedGymSessionReader {
                    i.position AS "item_position!: i64",
                    i.is_superset AS "is_superset!: i64",
                    e.position AS "exercise_position!: i64",
-                   e.exercise AS "exercise!: String", e.measure AS "measure!: String"
+                   e.exercise AS "exercise!: String", e.measure AS "measure!: String",
+                   e.source_name
             FROM gym_workout AS w
             JOIN workout_item AS i ON i.workout = w.id
             JOIN performed_exercise AS e
@@ -374,7 +375,13 @@ impl SqliteNormalisedGymSessionReader {
                 exercise_position: row.exercise_position,
             };
             let sets = Self::sets(connection, &at, id).await?;
-            pending.push(exercise_of(&row.exercise, &row.measure, sets, id)?);
+            pending.push(exercise_of(
+                row.exercise,
+                row.source_name,
+                &row.measure,
+                sets,
+                id,
+            )?);
         }
         if let Some((_, _, superset)) = at {
             push_item(&mut items, pending, superset)?;
@@ -475,7 +482,8 @@ fn push_item(
 
 /// One exercise a log named, in the arm its measure fixes.
 fn exercise_of(
-    exercise: &str,
+    exercise: String,
+    source_name: Option<String>,
     measure: &str,
     sets: Vec<StoredSet>,
     id: NormalisedSessionId,
@@ -484,28 +492,17 @@ fn exercise_of(
     match measure {
         "reps" => Ok(CanonicalExercise::ForReps {
             identified: Attributed::new(
-                domain::gym::Identified::Recorded(
-                    domain::gym::exercise::RepsExercise::try_from(exercise.to_owned())
-                        .map_err(|e| corrupt(&e))?,
-                ),
+                domain::gym::Identified::Recorded(super::named_of(exercise, source_name)?),
                 id,
             ),
             sets: NonEmpty::new(reps_sets(sets)?).map_err(|e| corrupt(&e))?,
         }),
         "duration" => Ok(CanonicalExercise::ForDuration {
-            exercise: Attributed::new(
-                domain::gym::DurationExercise::try_from(exercise.to_owned())
-                    .map_err(|e| corrupt(&e))?,
-                id,
-            ),
+            exercise: Attributed::new(super::named_of(exercise, source_name)?, id),
             sets: NonEmpty::new(duration_sets(sets)?).map_err(|e| corrupt(&e))?,
         }),
         "distance" => Ok(CanonicalExercise::ForDistance {
-            exercise: Attributed::new(
-                domain::gym::DistanceExercise::try_from(exercise.to_owned())
-                    .map_err(|e| corrupt(&e))?,
-                id,
-            ),
+            exercise: Attributed::new(super::named_of(exercise, source_name)?, id),
             sets: NonEmpty::new(distance_sets(sets)?).map_err(|e| corrupt(&e))?,
         }),
         other => Err(unreadable(format!("{other} is not a measure"))),
@@ -541,7 +538,13 @@ fn guess_of(
     movement: Option<&str>,
     implement: Option<&str>,
 ) -> Result<GuessedExercise, StoreError> {
-    match identified_from_storage(how.unwrap_or("undetermined"), exercise, movement, implement)? {
+    match identified_from_storage(
+        how.unwrap_or("undetermined"),
+        exercise,
+        movement,
+        implement,
+        None,
+    )? {
         Identified::Guessed(guess) => Ok(guess),
         Identified::Recorded(_) => Err(StoreError::Corrupt {
             detail: "a watch's set records an exercise rather than guessing one".to_owned(),
