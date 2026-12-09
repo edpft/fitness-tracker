@@ -35,7 +35,9 @@ pub struct HevyExercise {
     pub id: String,
     pub title: String,
     /// What a set of it records: `weight_reps`, `duration`, and so on.
-    #[serde(rename = "exercise_type")]
+    /// Hevy calls it `type` when it lists a template, though it takes
+    /// `exercise_type` when one is created (`templates.rs`).
+    #[serde(rename = "type")]
     pub kind: String,
 }
 
@@ -153,6 +155,10 @@ impl HevyExercises {
 struct Page {
     #[serde(default)]
     exercise_templates: Vec<HevyExercise>,
+    /// How many pages the catalogue runs to, so a catalogue of exactly a
+    /// whole number of pages does not ask for one past its end.
+    #[serde(default)]
+    page_count: Option<u32>,
 }
 
 impl HevyRoutines {
@@ -179,7 +185,7 @@ impl HevyRoutines {
                 .await?;
             let served = body.exercise_templates.len();
             listed.extend(body.exercise_templates);
-            if served < PAGE_SIZE as usize {
+            if served < PAGE_SIZE as usize || body.page_count.is_some_and(|count| page >= count) {
                 break;
             }
         }
@@ -197,6 +203,35 @@ mod tests {
             title: format!("Title of {id}"),
             kind: kind.to_owned(),
         }
+    }
+
+    /// The page as Hevy's published spec gives it
+    /// (developers.hevy.com/openapi.json, `ExerciseTemplate`). 81174a0 read
+    /// `exercise_type`, which Hevy only takes when one is created, and every
+    /// real listing failed.
+    #[test]
+    fn a_page_reads_as_hevy_lists_it() {
+        let page: Page = serde_json::from_str(
+            r#"{"page":1,"page_count":5,"exercise_templates":[{
+                "id":"b459cba5-cd6d-463c-abd6-54f8eafcadcb",
+                "title":"Bench Press (Barbell)",
+                "type":"weight_reps",
+                "primary_muscle_group":"chest",
+                "secondary_muscle_groups":["triceps"],
+                "equipment":"barbell",
+                "is_custom":false,
+                "thumbnail_url":null}]}"#,
+        )
+        .expect("Hevy's own example reads");
+        assert_eq!(page.page_count, Some(5));
+        assert_eq!(
+            page.exercise_templates,
+            [HevyExercise {
+                id: "b459cba5-cd6d-463c-abd6-54f8eafcadcb".to_owned(),
+                title: "Bench Press (Barbell)".to_owned(),
+                kind: "weight_reps".to_owned(),
+            }]
+        );
     }
 
     #[test]
