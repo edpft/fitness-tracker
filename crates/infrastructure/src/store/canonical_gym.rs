@@ -1073,16 +1073,23 @@ async fn write_item(
 
 /// The four columns an exercise's identity goes in: how it was arrived at, and
 /// the exercise or the movement and implement it reached.
+///
+/// A source's exercise (#1008) puts the source's identifier where our key goes
+/// and its name in a fifth, which is what says the identifier is not a key.
 fn identity_columns(
-    identified: Identified,
+    identified: &Identified,
 ) -> (
     &'static str,
+    Option<String>,
     Option<&'static str>,
     Option<&'static str>,
-    Option<&'static str>,
+    Option<String>,
 ) {
     match identified {
-        Identified::Recorded(exercise) => ("recorded", Some(exercise.as_str()), None, None),
+        Identified::Recorded(exercise) => {
+            let (named, source_name) = super::named_columns(exercise);
+            ("recorded", Some(named), None, None, source_name)
+        }
         Identified::Guessed(guessed) => {
             let how = match guessed {
                 GuessedExercise::Proposed(_) => "proposed",
@@ -1090,14 +1097,17 @@ fn identity_columns(
                 GuessedExercise::Undetermined => "undetermined",
             };
             match guessed.guess() {
-                Some(Guess::Exercise(exercise)) => (how, Some(exercise.as_str()), None, None),
+                Some(Guess::Exercise(exercise)) => {
+                    (how, Some(exercise.as_str().to_owned()), None, None, None)
+                }
                 Some(Guess::Description(description)) => (
                     how,
                     None,
                     Some(description.movement().as_str()),
                     description.implement().map(Implement::as_str),
+                    None,
                 ),
-                None => (how, None, None, None),
+                None => (how, None, None, None, None),
             }
         }
     }
@@ -1125,13 +1135,15 @@ async fn write_exercise(
         exercise: position,
     } = at;
     let measure = exercise.measure();
-    let (identified, named, movement, implement) = match exercise {
-        CanonicalExercise::ForReps { identified, .. } => identity_columns(identified.copied()),
+    let (identified, named, movement, implement, source_name) = match exercise {
+        CanonicalExercise::ForReps { identified, .. } => identity_columns(identified.value()),
         CanonicalExercise::ForDuration { exercise, .. } => {
-            ("recorded", Some(exercise.copied().as_str()), None, None)
+            let (named, source_name) = super::named_columns(exercise.value());
+            ("recorded", Some(named), None, None, source_name)
         }
         CanonicalExercise::ForDistance { exercise, .. } => {
-            ("recorded", Some(exercise.copied().as_str()), None, None)
+            let (named, source_name) = super::named_columns(exercise.value());
+            ("recorded", Some(named), None, None, source_name)
         }
     };
     let normalised_session = exercise.identified_by().map(NormalisedSessionId::as_i64);
@@ -1139,9 +1151,10 @@ async fn write_exercise(
         r#"
         INSERT INTO canonical_gym_exercise (
             id, session, item_position, position, measure,
-            identified, exercise, movement, implement, identified_normalised_session
+            identified, exercise, movement, implement, identified_normalised_session,
+            source_name
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
         id,
         session,
@@ -1152,7 +1165,8 @@ async fn write_exercise(
         named,
         movement,
         implement,
-        normalised_session
+        normalised_session,
+        source_name
     )
     .execute(&mut **tx)
     .await
@@ -1518,7 +1532,7 @@ async fn read_exercises(
     let rows = sqlx::query!(
         r#"
         SELECT position AS "position!", measure AS "measure!", identified AS "identified!",
-               exercise, movement, implement, identified_normalised_session
+               exercise, movement, implement, identified_normalised_session, source_name
         FROM canonical_gym_exercise
         WHERE session = ? AND item_position = ?
         ORDER BY position
@@ -1541,6 +1555,7 @@ async fn read_exercises(
                     row.exercise.as_deref(),
                     row.movement.as_deref(),
                     row.implement.as_deref(),
+                    row.source_name.clone(),
                 )?;
                 CanonicalExercise::ForReps {
                     identified: Attributed::new(identified, identified_by),
@@ -1549,16 +1564,20 @@ async fn read_exercises(
             }
             "duration" => CanonicalExercise::ForDuration {
                 exercise: Attributed::new(
-                    DurationExercise::try_from(named(row.exercise.as_deref())?.to_owned())
-                        .map_err(|e| corrupt(&e))?,
+                    super::named_of::<DurationExercise>(
+                        named(row.exercise.as_deref())?.to_owned(),
+                        row.source_name.clone(),
+                    )?,
                     identified_by,
                 ),
                 sets: NonEmpty::new(duration_sets(sets)?).map_err(|e| corrupt(&e))?,
             },
             "distance" => CanonicalExercise::ForDistance {
                 exercise: Attributed::new(
-                    DistanceExercise::try_from(named(row.exercise.as_deref())?.to_owned())
-                        .map_err(|e| corrupt(&e))?,
+                    super::named_of::<DistanceExercise>(
+                        named(row.exercise.as_deref())?.to_owned(),
+                        row.source_name.clone(),
+                    )?,
                     identified_by,
                 ),
                 sets: NonEmpty::new(distance_sets(sets)?).map_err(|e| corrupt(&e))?,
@@ -1584,11 +1603,13 @@ pub(super) fn identified_from_storage(
     exercise: Option<&str>,
     movement: Option<&str>,
     implement: Option<&str>,
+    source_name: Option<String>,
 ) -> Result<Identified, StoreError> {
     if how == "recorded" {
-        let exercise =
-            RepsExercise::try_from(named(exercise)?.to_owned()).map_err(|e| corrupt(&e))?;
-        return Ok(Identified::Recorded(exercise));
+        return Ok(Identified::Recorded(super::named_of(
+            named(exercise)?.to_owned(),
+            source_name,
+        )?));
     }
     if how == "undetermined" {
         return Ok(Identified::Guessed(GuessedExercise::Undetermined));

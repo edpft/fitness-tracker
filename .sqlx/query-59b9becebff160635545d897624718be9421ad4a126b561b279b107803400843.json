@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO hevy_exercise_listing (listed_at) VALUES (?)\n             ON CONFLICT (listed_at) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "59b9becebff160635545d897624718be9421ad4a126b561b279b107803400843"
+}

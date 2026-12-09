@@ -111,7 +111,7 @@ fn exercise_for(slot: SlotId) -> BoxedStrategy<CanonicalExercise> {
                 DurationExercise::ALL
                     .get(at)
                     .map(|&exercise| CanonicalExercise::ForDuration {
-                        exercise: Attributed::new(exercise, ACCOUNT),
+                        exercise: Attributed::new(exercise.into(), ACCOUNT),
                         sets,
                     })
             })
@@ -124,7 +124,7 @@ fn exercise_for(slot: SlotId) -> BoxedStrategy<CanonicalExercise> {
                 RepsExercise::ALL
                     .get(at)
                     .map(|&exercise| CanonicalExercise::ForReps {
-                        identified: Attributed::new(Identified::Recorded(exercise), ACCOUNT),
+                        identified: Attributed::new(Identified::Recorded(exercise.into()), ACCOUNT),
                         sets,
                     })
             })
@@ -259,7 +259,7 @@ fn a_set_with_no_load_is_not_read_as_a_prescription() {
     let reps = RepCount::new(5).expect("a real count");
     let exercise = CanonicalExercise::ForReps {
         identified: Attributed::new(
-            Identified::Recorded(RepsExercise::BackSquatBarbell),
+            Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
             ACCOUNT,
         ),
         sets: NonEmpty::of(
@@ -288,7 +288,7 @@ fn a_set_with_no_kind_is_not_read_as_a_prescription() {
     let load = Load::absolute(Kg::from_grams(60_000));
     let exercise = CanonicalExercise::ForReps {
         identified: Attributed::new(
-            Identified::Recorded(RepsExercise::BackSquatBarbell),
+            Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
             ACCOUNT,
         ),
         sets: NonEmpty::of(bare_set(Some(load), None, Some(reps)), Vec::new()),
@@ -304,7 +304,7 @@ fn a_completed_set_with_no_count_is_not_read_as_a_prescription() {
     let load = Load::absolute(Kg::from_grams(60_000));
     let exercise = CanonicalExercise::ForReps {
         identified: Attributed::new(
-            Identified::Recorded(RepsExercise::BackSquatBarbell),
+            Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
             ACCOUNT,
         ),
         sets: NonEmpty::of(

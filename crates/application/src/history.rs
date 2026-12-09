@@ -487,7 +487,7 @@ mod tests {
         };
         let exercise = CanonicalExercise::ForReps {
             identified: Attributed::new(
-                Identified::Recorded(RepsExercise::FrontSquatBarbell),
+                Identified::Recorded(RepsExercise::FrontSquatBarbell.into()),
                 ACCOUNT,
             ),
             sets: NonEmpty::new(vec![set])?,

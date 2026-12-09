@@ -110,7 +110,7 @@ fn a_malformed_grouping_does_not_cost_its_members() {
     };
     let names: Vec<&str> = workout
         .exercises()
-        .map(PerformedExercise::exercise_key)
+        .filter_map(PerformedExercise::exercise_key)
         .collect();
     assert!(names.contains(&"running"), "{names:?}");
     assert!(names.contains(&"v-up"), "{names:?}");
@@ -123,7 +123,7 @@ fn a_malformed_grouping_does_not_cost_its_members() {
     };
     let names: Vec<&str> = workout
         .exercises()
-        .map(PerformedExercise::exercise_key)
+        .filter_map(PerformedExercise::exercise_key)
         .collect();
     assert!(
         names.contains(&"single-arm-overhead-triceps-extension-cable"),

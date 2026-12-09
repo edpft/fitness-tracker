@@ -369,6 +369,9 @@ fn assisted_and_unassisted_forms_are_one_series() {
         let PerformedExercise::ForReps { exercise, sets } = exercise else {
             continue;
         };
+        let Some(exercise) = exercise.ours() else {
+            continue;
+        };
         for set in sets.iter() {
             if let Load::Relative(delta) = set.load {
                 loads
@@ -665,7 +668,7 @@ fn its_version_names_what_it_translates() {
     let translations: Vec<_> = group(records)
         .iter()
         .map(|account| {
-            HevySessionTranslator
+            HevySessionTranslator::default()
                 .translate(account, &zones)
                 .expect("translated")
         })

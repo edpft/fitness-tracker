@@ -71,7 +71,7 @@ fn recorded(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(CanonicalItem::exercise(CanonicalExercise::ForReps {
         identified: Attributed::new(
-            Identified::Recorded(RepsExercise::try_from(key.to_owned())?),
+            Identified::Recorded((RepsExercise::try_from(key.to_owned())?).into()),
             who,
         ),
         sets: NonEmpty::new(built)?,

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n            SELECT e.id AS \"exercise!\", e.session AS \"session!\", s.started_at_utc, s.zone, s.on_day,\n                   (SELECT json_group_array(st.id) FROM (\n                        SELECT id FROM canonical_gym_set\n                         WHERE session = e.session AND item_position = e.item_position\n                           AND exercise_position = e.position\n                         ORDER BY position) AS st) AS \"sets!: String\"\n            FROM canonical_gym_exercise AS e\n            JOIN canonical_gym_session AS s ON s.id = e.session\n            WHERE e.exercise = ? AND e.measure = ?\n            ",
+  "query": "\n            SELECT e.id AS \"exercise!\", e.session AS \"session!\", s.started_at_utc, s.zone, s.on_day,\n                   (SELECT json_group_array(st.id) FROM (\n                        SELECT id FROM canonical_gym_set\n                         WHERE session = e.session AND item_position = e.item_position\n                           AND exercise_position = e.position\n                         ORDER BY position) AS st) AS \"sets!: String\"\n            FROM canonical_gym_exercise AS e\n            JOIN canonical_gym_session AS s ON s.id = e.session\n            WHERE e.exercise = ? AND e.measure = ? AND e.source_name IS NULL\n            ",
   "describe": {
     "columns": [
       {
@@ -77,5 +77,5 @@
       true
     ]
   },
-  "hash": "2e3be20c275ed9d6cd4fd24031bb7736f7a3de9d57e5315e5e09ea313ea15091"
+  "hash": "cffd29771a3bf4c35d7df9498c08a9113dd9a231c9df10cf655e4dc50cafb4d7"
 }

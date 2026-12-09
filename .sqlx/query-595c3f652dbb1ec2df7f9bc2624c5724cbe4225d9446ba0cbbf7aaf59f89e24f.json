@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n            SELECT w.id AS \"workout!: i64\", w.stream AS \"stream!: String\",\n                   w.source_record_id AS \"record!: String\",\n                   i.position AS \"item_position!: i64\",\n                   i.is_superset AS \"is_superset!: i64\",\n                   e.position AS \"exercise_position!: i64\",\n                   e.exercise AS \"exercise!: String\", e.measure AS \"measure!: String\"\n            FROM gym_workout AS w\n            JOIN workout_item AS i ON i.workout = w.id\n            JOIN performed_exercise AS e\n              ON e.workout = i.workout AND e.item_position = i.position\n            WHERE w.session = ?\n            ORDER BY w.started_at_utc ASC, w.on_day ASC, w.id ASC,\n                     i.position ASC, e.position ASC\n            ",
+  "query": "\n            SELECT w.id AS \"workout!: i64\", w.stream AS \"stream!: String\",\n                   w.source_record_id AS \"record!: String\",\n                   i.position AS \"item_position!: i64\",\n                   i.is_superset AS \"is_superset!: i64\",\n                   e.position AS \"exercise_position!: i64\",\n                   e.exercise AS \"exercise!: String\", e.measure AS \"measure!: String\",\n                   e.source_name\n            FROM gym_workout AS w\n            JOIN workout_item AS i ON i.workout = w.id\n            JOIN performed_exercise AS e\n              ON e.workout = i.workout AND e.item_position = i.position\n            WHERE w.session = ?\n            ORDER BY w.started_at_utc ASC, w.on_day ASC, w.id ASC,\n                     i.position ASC, e.position ASC\n            ",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,17 @@
             "name": "measure"
           }
         }
+      },
+      {
+        "name": "source_name",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "performed_exercise",
+            "name": "source_name"
+          }
+        }
       }
     ],
     "parameters": {
@@ -103,8 +114,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "26f8167fd30a04d5d00bca4871a6ed75453be0f95512af83c6c80143fa2c8862"
+  "hash": "595c3f652dbb1ec2df7f9bc2624c5724cbe4225d9446ba0cbbf7aaf59f89e24f"
 }

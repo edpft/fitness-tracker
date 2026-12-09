@@ -162,9 +162,11 @@ const fn distance(exercise: DistanceExercise, load: LoadReading) -> Mapped {
 
 /// The mapping. 141 templates onto 135 exercises, many-to-one.
 ///
-/// A template this does not cover fails the run naming itself. There is no
-/// passthrough, no fallback exercise and no silent omission: the vocabulary is
-/// ours and a gap in it is a defect to fix, not data to record around.
+/// A template this does not cover passes through under Hevy's own name, from
+/// its catalogue (§ 8, #1008), until the operator rules what it is and an
+/// entry here maps it. There is no fallback exercise of ours: a passed-through
+/// exercise is never one of ours, so nothing that reads our vocabulary — a
+/// prescription, a lift's history — mistakes it for one.
 ///
 /// Ordered by how much of the corpus each accounts for, so the entries that
 /// matter most are the ones read first. The comment on each is the source's

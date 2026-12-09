@@ -57,7 +57,7 @@ use crate::normalised::StartedAt;
 use crate::sequence::{AtLeastTwo, NonEmpty};
 
 use super::{
-    exercise::{DistanceExercise, DurationExercise, RepsExercise},
+    exercise::{DistanceExercise, DurationExercise, Exercise, Named, RepsExercise, SourceExercise},
     identity::SourceSet,
     intensity::Rir,
     load::Load,
@@ -79,11 +79,14 @@ use super::{
 /// set: *"Yes, take them, though I may be able to match them to our catalogue
 /// retrospectively."* A later re-match is then an edit (§ II.2) of the
 /// canonical exercise, applied as this layer is rebuilt — not patched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// **A log's name is ours or its own** ([`Named`]): an exercise nothing maps
+/// yet is recorded under the source's name (§ 8, #1008).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Identified {
     /// A source that records what was done named it: Hevy, the gym's log, a
     /// spreadsheet.
-    Recorded(RepsExercise),
+    Recorded(Named<RepsExercise>),
     /// Nothing but a watch's classifier placed it, and this is as far as it
     /// got — including [`GuessedExercise::Undetermined`], where it got
     /// nowhere and the sets are real all the same.
@@ -93,20 +96,28 @@ pub enum Identified {
 impl Identified {
     /// The exercise, where anything named one. `None` where only a movement
     /// was described, or nothing was.
-    pub const fn exercise(self) -> Option<RepsExercise> {
+    pub const fn exercise(&self) -> Option<RepsExercise> {
         match self {
-            Self::Recorded(exercise) => Some(exercise),
+            Self::Recorded(exercise) => exercise.ours(),
             Self::Guessed(guess) => guess.exercise(),
         }
     }
 
+    /// The source's exercise, where a log named one nothing maps yet.
+    pub const fn source_exercise(&self) -> Option<&SourceExercise> {
+        match self {
+            Self::Recorded(exercise) => exercise.source(),
+            Self::Guessed(_) => None,
+        }
+    }
+
     /// Whether a source that records what was done named it.
-    pub const fn is_recorded(self) -> bool {
+    pub const fn is_recorded(&self) -> bool {
         matches!(self, Self::Recorded(_))
     }
 
     /// The stable key for which kind of claim this is. Persisted.
-    pub const fn as_str(self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Recorded(_) => "recorded",
             Self::Guessed(_) => "guessed",
@@ -216,11 +227,11 @@ pub enum CanonicalExercise {
         sets: NonEmpty<CanonicalSet<RepCount>>,
     },
     ForDuration {
-        exercise: Attributed<DurationExercise, TakenFrom>,
+        exercise: Attributed<Named<DurationExercise>, TakenFrom>,
         sets: NonEmpty<CanonicalSet<Duration>>,
     },
     ForDistance {
-        exercise: Attributed<DistanceExercise, TakenFrom>,
+        exercise: Attributed<Named<DistanceExercise>, TakenFrom>,
         sets: NonEmpty<CanonicalSet<Distance>>,
     },
 }
@@ -238,13 +249,32 @@ impl CanonicalExercise {
     /// a watch placed it and it described a movement without naming an
     /// exercise, or described nothing.
     pub const fn exercise_key(&self) -> Option<&'static str> {
-        match self {
-            Self::ForReps { identified, .. } => match identified.copied().exercise() {
-                Some(exercise) => Some(exercise.as_str()),
+        let ours = match self {
+            Self::ForReps { identified, .. } => match identified.value().exercise() {
+                Some(exercise) => Some(Exercise::Reps(exercise)),
                 None => None,
             },
-            Self::ForDuration { exercise, .. } => Some(exercise.copied().as_str()),
-            Self::ForDistance { exercise, .. } => Some(exercise.copied().as_str()),
+            Self::ForDuration { exercise, .. } => match exercise.value().ours() {
+                Some(exercise) => Some(Exercise::Duration(exercise)),
+                None => None,
+            },
+            Self::ForDistance { exercise, .. } => match exercise.value().ours() {
+                Some(exercise) => Some(Exercise::Distance(exercise)),
+                None => None,
+            },
+        };
+        match ours {
+            Some(exercise) => Some(exercise.as_str()),
+            None => None,
+        }
+    }
+
+    /// The source's exercise, where a log named one nothing maps yet.
+    pub const fn source_exercise(&self) -> Option<&SourceExercise> {
+        match self {
+            Self::ForReps { identified, .. } => identified.value().source_exercise(),
+            Self::ForDuration { exercise, .. } => exercise.value().source(),
+            Self::ForDistance { exercise, .. } => exercise.value().source(),
         }
     }
 
@@ -732,7 +762,10 @@ mod tests {
         let sheet = session(1).expect("a normalised session");
         let watch = session(2).expect("a normalised session");
         let exercise = CanonicalExercise::ForReps {
-            identified: Attributed::new(Identified::Recorded(RepsExercise::DeadliftBarbell), sheet),
+            identified: Attributed::new(
+                Identified::Recorded(RepsExercise::DeadliftBarbell.into()),
+                sheet,
+            ),
             sets: NonEmpty::of(
                 set(4, sheet, Some((63_000, watch))).expect("a set"),
                 vec![set(4, sheet, Some((65_000, watch))).expect("a set")],

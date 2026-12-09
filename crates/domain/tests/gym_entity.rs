@@ -101,7 +101,10 @@ fn performed_exercise() -> impl Strategy<Value = PerformedExercise> {
             .prop_filter_map("the vocabulary is not empty", |(at, sets)| {
                 RepsExercise::ALL
                     .get(at)
-                    .map(|&exercise| PerformedExercise::ForReps { exercise, sets })
+                    .map(|&exercise| PerformedExercise::ForReps {
+                        exercise: exercise.into(),
+                        sets,
+                    })
             }),
         (
             (0_usize..DurationExercise::ALL.len()),
@@ -110,7 +113,10 @@ fn performed_exercise() -> impl Strategy<Value = PerformedExercise> {
             .prop_filter_map("the vocabulary is not empty", |(at, sets)| {
                 DurationExercise::ALL
                     .get(at)
-                    .map(|&exercise| PerformedExercise::ForDuration { exercise, sets })
+                    .map(|&exercise| PerformedExercise::ForDuration {
+                        exercise: exercise.into(),
+                        sets,
+                    })
             }),
         (
             (0_usize..DistanceExercise::ALL.len()),
@@ -119,7 +125,10 @@ fn performed_exercise() -> impl Strategy<Value = PerformedExercise> {
             .prop_filter_map("the vocabulary is not empty", |(at, sets)| {
                 DistanceExercise::ALL
                     .get(at)
-                    .map(|&exercise| PerformedExercise::ForDistance { exercise, sets })
+                    .map(|&exercise| PerformedExercise::ForDistance {
+                        exercise: exercise.into(),
+                        sets,
+                    })
             }),
     ]
 }

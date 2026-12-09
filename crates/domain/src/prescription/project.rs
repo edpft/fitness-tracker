@@ -170,6 +170,9 @@ pub enum ProjectionGap {
     /// Nothing but a watch's classifier named the exercise, so there is no
     /// account of what was performed to compare against a prescription.
     ExerciseGuessed { at: ItemPosition },
+    /// The log named an exercise in its own terms that none of ours is mapped
+    /// to (#1008), and a prescription is only ever in ours.
+    ExerciseUnmapped { at: ItemPosition },
 }
 
 impl fmt::Display for ProjectionGap {
@@ -188,6 +191,12 @@ impl fmt::Display for ProjectionGap {
             ),
             Self::ExerciseGuessed { at } => {
                 write!(f, "{at}: only a watch's classifier named this exercise")
+            }
+            Self::ExerciseUnmapped { at } => {
+                write!(
+                    f,
+                    "{at}: the log named an exercise none of ours is mapped to"
+                )
             }
         }
     }
@@ -374,8 +383,12 @@ fn exercise(
 ) -> Option<PrescribedExercise> {
     match performed {
         CanonicalExercise::ForReps { identified, sets } => {
-            let Identified::Recorded(exercise) = identified.copied() else {
+            let Identified::Recorded(named) = identified.value() else {
                 gaps.push(ProjectionGap::ExerciseGuessed { at });
+                return None;
+            };
+            let Some(exercise) = named.ours() else {
+                gaps.push(ProjectionGap::ExerciseUnmapped { at });
                 return None;
             };
             Some(PrescribedExercise::ForReps {
@@ -385,14 +398,22 @@ fn exercise(
             })
         }
         CanonicalExercise::ForDuration { exercise, sets } => {
+            let Some(exercise) = exercise.value().ours() else {
+                gaps.push(ProjectionGap::ExerciseUnmapped { at });
+                return None;
+            };
             Some(PrescribedExercise::ForDuration {
-                exercise: exercise.copied(),
+                exercise,
                 sets: sets_of(sets, at, gaps)?,
             })
         }
         CanonicalExercise::ForDistance { exercise, sets } => {
+            let Some(exercise) = exercise.value().ours() else {
+                gaps.push(ProjectionGap::ExerciseUnmapped { at });
+                return None;
+            };
             Some(PrescribedExercise::ForDistance {
-                exercise: exercise.copied(),
+                exercise,
                 sets: sets_of(sets, at, gaps)?,
             })
         }

@@ -36,7 +36,7 @@ use crate::measure::{Distance, Duration, Kg, PositiveDuration, RepCount};
 use super::canonical::{
     CanonicalExercise, CanonicalGymSession, CanonicalSet, Identified, InvalidBounds, between,
 };
-use super::exercise::Exercise;
+use super::exercise::{Exercise, Named};
 use super::identity::{
     CanonicalExerciseId, CanonicalSessionId, CanonicalSetId, ExerciseIds, SessionIds,
 };
@@ -728,8 +728,10 @@ impl Edits {
         match exercise {
             CanonicalExercise::ForReps { identified, sets } => CanonicalExercise::ForReps {
                 identified: match becomes {
-                    Some(Exercise::Reps(named)) => Attributed::edited(Identified::Recorded(named)),
-                    _ => *identified,
+                    Some(Exercise::Reps(named)) => {
+                        Attributed::edited(Identified::Recorded(Named::Ours(named)))
+                    }
+                    _ => identified.clone(),
                 },
                 sets: sets.map_indexed(|index, held| {
                     set(index).map_or_else(|| held.clone(), |edit| edit.over(held, Measure::reps))
@@ -740,8 +742,8 @@ impl Edits {
                 sets,
             } => CanonicalExercise::ForDuration {
                 exercise: match becomes {
-                    Some(Exercise::Duration(other)) => Attributed::edited(other),
-                    _ => *named,
+                    Some(Exercise::Duration(other)) => Attributed::edited(Named::Ours(other)),
+                    _ => named.clone(),
                 },
                 sets: sets.map_indexed(|index, held| {
                     set(index)
@@ -753,8 +755,8 @@ impl Edits {
                 sets,
             } => CanonicalExercise::ForDistance {
                 exercise: match becomes {
-                    Some(Exercise::Distance(other)) => Attributed::edited(other),
-                    _ => *named,
+                    Some(Exercise::Distance(other)) => Attributed::edited(Named::Ours(other)),
+                    _ => named.clone(),
                 },
                 sets: sets.map_indexed(|index, held| {
                     set(index)
@@ -972,7 +974,7 @@ mod tests {
             NonEmpty::of(
                 CanonicalItem::exercise(CanonicalExercise::ForReps {
                     identified: Attributed::new(
-                        Identified::Recorded(RepsExercise::DeadliftBarbell),
+                        Identified::Recorded(RepsExercise::DeadliftBarbell.into()),
                         NormalisedSessionId::FIRST,
                     ),
                     sets: NonEmpty::of(set(4, 63), vec![set(4, 65)]),
@@ -1100,7 +1102,7 @@ mod tests {
             ),
             NonEmpty::of(
                 CanonicalItem::exercise(CanonicalExercise::ForDuration {
-                    exercise: Attributed::new(DurationExercise::DeadHang, sheet),
+                    exercise: Attributed::new(DurationExercise::DeadHang.into(), sheet),
                     sets: NonEmpty::of(
                         CanonicalSet {
                             outcome: Attributed::new(
@@ -1347,7 +1349,7 @@ mod tests {
             NonEmpty::of(
                 CanonicalItem::exercise(CanonicalExercise::ForReps {
                     identified: Attributed::new(
-                        Identified::Recorded(RepsExercise::DeadliftBarbell),
+                        Identified::Recorded(RepsExercise::DeadliftBarbell.into()),
                         hevy,
                     ),
                     sets: NonEmpty::of(timed, vec![]),

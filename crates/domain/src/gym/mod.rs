@@ -33,7 +33,8 @@ pub use canonical::{
 };
 pub use canonicalise::{REACHES, canonical_sessions, canonical_sessions_within};
 pub use exercise::{
-    DistanceExercise, DurationExercise, Exercise, RepsExercise, Sides, UnknownExercise,
+    BlankSourceExercise, DistanceExercise, DurationExercise, Exercise, Named, RepsExercise, Sides,
+    SourceExercise, SourceExerciseId, SourceExerciseName, UnknownExercise,
 };
 pub use intensity::{Rir, UnrecognisedIntensity};
 pub use load::{Load, SignedKg};

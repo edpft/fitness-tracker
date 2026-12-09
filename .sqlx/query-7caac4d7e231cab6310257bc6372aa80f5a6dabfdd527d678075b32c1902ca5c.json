@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n        SELECT position AS \"position!\", measure AS \"measure!\", identified AS \"identified!\",\n               exercise, movement, implement, identified_normalised_session\n        FROM canonical_gym_exercise\n        WHERE session = ? AND item_position = ?\n        ORDER BY position\n        ",
+  "query": "\n        SELECT position AS \"position!\", measure AS \"measure!\", identified AS \"identified!\",\n               exercise, movement, implement, identified_normalised_session, source_name\n        FROM canonical_gym_exercise\n        WHERE session = ? AND item_position = ?\n        ORDER BY position\n        ",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,17 @@
             "name": "identified_normalised_session"
           }
         }
+      },
+      {
+        "name": "source_name",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "canonical_gym_exercise",
+            "name": "source_name"
+          }
+        }
       }
     ],
     "parameters": {
@@ -91,8 +102,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "4aa545b387449a9334e93a0431d8099b065cde1c3f7afee96a493361a4143a87"
+  "hash": "7caac4d7e231cab6310257bc6372aa80f5a6dabfdd527d678075b32c1902ca5c"
 }

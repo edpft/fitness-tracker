@@ -346,7 +346,7 @@ impl SqliteCanonicalGymSessionStore {
                          ORDER BY position) AS st) AS "sets!: String"
             FROM canonical_gym_exercise AS e
             JOIN canonical_gym_session AS s ON s.id = e.session
-            WHERE e.exercise = ? AND e.measure = ?
+            WHERE e.exercise = ? AND e.measure = ? AND e.source_name IS NULL
             "#,
             key,
             measure

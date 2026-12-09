@@ -34,8 +34,8 @@ pub use garmin::{
     GarminSleepTranslator, GarminStressTranslator,
 };
 pub use hevy::{
-    HevyRoutinePreview, HevyRoutines, HevySessionTranslator, HevyWorkoutEvents, PageCount,
-    PageNumber, RetryPolicy,
+    HevyExercise, HevyExercises, HevyRoutinePreview, HevyRoutines, HevySessionTranslator,
+    HevyWorkoutEvents, PageCount, PageNumber, RetryPolicy,
 };
 pub use lock::FileRunLock;
 pub use myfitnesspal::{MyFitnessPalExports, MyFitnessPalWeighInTranslator};
@@ -63,8 +63,8 @@ pub use store::{
     SqliteDerivationLedger, SqliteDiaryStore, SqliteDrinkingStore, SqliteEquipmentStore,
     SqliteExerciseHistory, SqliteExtractionRunLog, SqliteFtpHistory, SqliteGarminActivityStore,
     SqliteGenerationParameterStore, SqliteGymMesocycleStore, SqliteGymSessionStore,
-    SqliteKeptDrawings, SqliteMeasuredGymSessionStore, SqliteMyFitnessPalStore,
-    SqliteNormalisationRunLog, SqliteNormalisedCyclingSessionReader,
+    SqliteHevyExerciseStore, SqliteKeptDrawings, SqliteMeasuredGymSessionStore,
+    SqliteMyFitnessPalStore, SqliteNormalisationRunLog, SqliteNormalisedCyclingSessionReader,
     SqliteNormalisedGymSessionReader, SqliteNormalisedWeighInReader, SqliteOperatorSettingsStore,
     SqliteOvernightHrvHistory, SqliteOvernightHrvStore, SqlitePelotonClassStore,
     SqlitePerformances, SqlitePlanStore, SqlitePrescribedWorkoutStore,

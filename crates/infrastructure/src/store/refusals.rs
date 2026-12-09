@@ -119,6 +119,7 @@ fn reason_from_row(reason: &str, detail: Option<String>) -> Result<RefusalReason
         "single-member-grouping" => Ok(RefusalReason::SingleMemberGrouping),
         "no-sets-in-entry" => Ok(RefusalReason::NoSetsInEntry),
         "unknown-set-kind" => Ok(RefusalReason::UnknownSetKind { kind: detail }),
+        "uncatalogued" => Ok(RefusalReason::Uncatalogued { exercise: detail }),
         "unrecognised-intensity" => Ok(RefusalReason::UnrecognisedIntensity { value: detail }),
         "nothing-translatable" => Ok(RefusalReason::NothingTranslatable),
         "unreadable-payload" => Ok(RefusalReason::UnreadablePayload { detail }),

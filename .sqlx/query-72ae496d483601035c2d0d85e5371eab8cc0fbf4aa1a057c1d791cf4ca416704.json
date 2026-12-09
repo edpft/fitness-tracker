@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT max(listed_at) AS \"listed: String\" FROM hevy_exercise_listing",
+  "describe": {
+    "columns": [
+      {
+        "name": "listed: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "72ae496d483601035c2d0d85e5371eab8cc0fbf4aa1a057c1d791cf4ca416704"
+}

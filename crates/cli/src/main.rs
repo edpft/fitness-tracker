@@ -738,6 +738,8 @@ impl From<WiringError> for Failure {
             // Not a mistake in this build: the stream really does land, and
             // asking it to derive is something the operator can stop doing.
             WiringError::NothingDerives { .. } => Self::message(error.to_string(), exit::USAGE),
+            // The source could not be reached, as an extraction's can fail.
+            WiringError::Listing { .. } => Self::message(error.to_string(), exit::SOURCE),
         }
     }
 }

@@ -224,7 +224,7 @@ fn working_loads(exercise: &CanonicalExercise) -> Option<(RepsExercise, Vec<Work
     let CanonicalExercise::ForReps { identified, sets } = exercise else {
         return None;
     };
-    let lift = identified.copied().exercise()?;
+    let lift = identified.value().exercise()?;
     let loads = sets
         .iter()
         .filter(|set| set.kind.as_ref().map(Attributed::copied) != Some(SetKind::Warmup))
@@ -345,7 +345,7 @@ mod tests {
 
     fn exercise(lift: RepsExercise, loads: &[Kg]) -> CanonicalExercise {
         CanonicalExercise::ForReps {
-            identified: Attributed::new(Identified::Recorded(lift), ACCOUNT),
+            identified: Attributed::new(Identified::Recorded(lift.into()), ACCOUNT),
             sets: NonEmpty::new(
                 loads
                     .iter()
@@ -511,7 +511,7 @@ mod tests {
         ));
         let squat = CanonicalExercise::ForReps {
             identified: Attributed::new(
-                Identified::Recorded(RepsExercise::BackSquatBarbell),
+                Identified::Recorded(RepsExercise::BackSquatBarbell.into()),
                 ACCOUNT,
             ),
             sets: NonEmpty::new(vec![dialled]).expect("a set"),

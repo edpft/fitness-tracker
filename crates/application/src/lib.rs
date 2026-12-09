@@ -60,7 +60,9 @@ pub use error::{
     FillChangeError, NormalisationError, PrescriptionError, RunLockError, ScheduleError,
     SourceError, StatusError, StoreError,
 };
-pub use graph::{Authors, Calendar, Edited, Generation, Input, Node, NotRaw, Output, Reads, Table};
+pub use graph::{
+    Authors, Calendar, Edited, Generation, Input, Interpretive, Node, NotRaw, Output, Reads, Table,
+};
 pub use ports::{
     AccountReader, Activities, Activity, Authored, ByReason, CalendarPublisher, CalendarStore,
     CanonicalCyclingSessionStore, CanonicalGymSessionStore, CanonicalLayer, CanonicalWeighInStore,

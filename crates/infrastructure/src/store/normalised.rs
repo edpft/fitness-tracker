@@ -574,19 +574,25 @@ async fn write_exercise(
     position: i64,
     exercise: &PerformedExercise,
 ) -> Result<(), StoreError> {
-    let key = exercise.exercise_key();
+    let (key, source_name) = match exercise {
+        PerformedExercise::ForReps { exercise, .. } => super::named_columns(exercise),
+        PerformedExercise::ForDuration { exercise, .. } => super::named_columns(exercise),
+        PerformedExercise::ForDistance { exercise, .. } => super::named_columns(exercise),
+    };
     let measure = exercise.measure();
 
     sqlx::query!(
         r#"
-        INSERT INTO performed_exercise (workout, item_position, position, exercise, measure)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO performed_exercise
+            (workout, item_position, position, exercise, measure, source_name)
+        VALUES (?, ?, ?, ?, ?, ?)
         "#,
         workout,
         item_position,
         position,
         key,
-        measure
+        measure,
+        source_name
     )
     .execute(&mut **tx)
     .await

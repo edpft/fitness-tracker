@@ -15,6 +15,7 @@
 //! defined alongside them.
 
 use domain::normalised::StatedZones;
+use infrastructure::hevy::HevyExercises;
 use std::{collections::HashMap, sync::Arc, sync::Mutex};
 
 use application::{
@@ -517,13 +518,19 @@ impl Derivation {
         zone: OperatorZone,
         reversed: bool,
     ) -> Result<Produced, NormalisationError> {
-        self.derive(zone, reversed).await
+        self.derive(zone, reversed, HevyExercises::default()).await
+    }
+
+    /// Derive with Hevy's exercise catalogue as `exercises` holds it (#1008).
+    pub async fn run_with(&self, exercises: HevyExercises) -> Result<Produced, NormalisationError> {
+        self.derive(self.zone.clone(), false, exercises).await
     }
 
     async fn derive(
         &self,
         zone: OperatorZone,
         reversed: bool,
+        exercises: HevyExercises,
     ) -> Result<Produced, NormalisationError> {
         let raw = {
             let raw = InMemoryRaw::new(self.stream.clone(), self.records.clone());
@@ -535,7 +542,7 @@ impl Derivation {
         let normalisation = application::normalise::Normalisation::new(
             application::normalise::NormalisationPorts {
                 raw,
-                translator: infrastructure::hevy::HevySessionTranslator,
+                translator: infrastructure::hevy::HevySessionTranslator::new(exercises),
                 workouts: sessions.clone(),
                 refusals: refusals.clone(),
                 runs: InMemoryRunLog::default(),
