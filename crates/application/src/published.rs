@@ -14,13 +14,49 @@ use domain::{
         CyclingMesocycle, CyclingMicrocycle, CyclingProgramme, CyclingProvenance, PlannedRide,
         ProvidedWeek, PublishedCell, SessionPosition, UnreadableSession, Week,
     },
+    macrocycle::{Chain, Cycling, Whole},
     planner::{Relative, SessionRole},
     provider::PublishedAt,
     sequence::NonEmpty,
 };
 use jiff::civil::{Date, Weekday};
 
-use crate::SourceError;
+use crate::{PublishedCycling, SourceError};
+
+impl PublishedCycling {
+    /// The published programme a cycling mesocycle is taken from, where it is
+    /// one: a hold and a recovery mesocycle are given by whoever is in force.
+    #[must_use]
+    pub const fn of(cycling: Cycling) -> Option<Self> {
+        match cycling {
+            Cycling::Base1
+            | Cycling::Base2
+            | Cycling::Selection {
+                of: Whole::Base, ..
+            } => Some(Self::Base),
+            Cycling::Build => Some(Self::Build),
+            Cycling::Peak1
+            | Cycling::Peak2
+            | Cycling::Selection {
+                of: Whole::Peak, ..
+            } => Some(Self::Peak),
+            Cycling::Hold { .. } | Cycling::Recovery => None,
+        }
+    }
+
+    /// The programmes a chain reads, in the order it runs them: Base and
+    /// Build for Base → Build, Build and Peak for Build → Peak.
+    #[must_use]
+    pub fn read_by(chain: Chain) -> Vec<Self> {
+        let mut read: Vec<Self> = Vec::new();
+        for programme in chain.mesocycles().into_iter().filter_map(Self::of) {
+            if !read.contains(&programme) {
+                read.push(programme);
+            }
+        }
+        read
+    }
+}
 
 /// The harder session of a week: the shorter one, and the one a test replaces.
 pub const HARDER: SessionRole = SessionRole::new(Relative::Higher, Relative::Lower);
@@ -253,4 +289,23 @@ pub fn ending_in_a_test(
         NonEmpty::new(weeks).map_err(|error| unbuildable(&error))?,
     )
     .map_err(|error| unbuildable(&error))
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::macrocycle::Chain;
+
+    use crate::PublishedCycling;
+
+    #[test]
+    fn a_chain_reads_two_programmes_in_the_order_it_runs_them() {
+        assert_eq!(
+            PublishedCycling::read_by(Chain::BaseThenBuild),
+            [PublishedCycling::Base, PublishedCycling::Build]
+        );
+        assert_eq!(
+            PublishedCycling::read_by(Chain::BuildThenPeak),
+            [PublishedCycling::Build, PublishedCycling::Peak]
+        );
+    }
 }
