@@ -10,8 +10,8 @@ use domain::{
     analytical::{
         OneRepMaxEstimator, Weighed,
         one_rep_max::{
-            Against, LIFTS, Point, Reading, Relative, Trend, next_test, planned_tests, points,
-            relative, sessions_of, trend,
+            Against, LIFTS, Point, Reading, Relative, Trend, heaviest, next_test, planned_tests,
+            points, relative, sessions_of, trend,
         },
     },
     canonical::Occurred,
@@ -19,7 +19,9 @@ use domain::{
         Performance,
         exercise::{Exercise, RepsExercise},
     },
+    measure::{Kg, RepCount},
     plan::{Mesocycles, Occupies, Plan},
+    prescription::LoadSteps,
 };
 use jiff::civil::Date;
 
@@ -231,6 +233,68 @@ where
         Ok((self.drawn(&plans, &sessions).await?, sessions))
     }
 
+    /// What the record says `lift` stands at through `to` (#249): every
+    /// session of it, each read as [`heaviest`] reads it, with `scale` the
+    /// lift's plate grid where it has one.
+    ///
+    /// **The whole record, not the macrocycle**: an entry test opens a
+    /// macrocycle, so the one before it is not where to stop looking.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] if the store is unavailable.
+    pub async fn heaviest(
+        &self,
+        lift: RepsExercise,
+        to: Date,
+        scale: Option<&LoadSteps>,
+    ) -> Result<Option<Heaviest>, StoreError> {
+        let plans = self.plans.plans().await?;
+        let sessions = self.sessions.of(&[lift], Date::MIN, to).await?;
+        let tests = self.planned(&plans, &sessions, lift).await?;
+        Ok(
+            heaviest(&self.estimator, &sessions, lift, &tests).map(|point| Heaviest {
+                on_the_grid: scale.map_or(point.estimate.one_rep_max, |steps| {
+                    steps.quantise(point.estimate.one_rep_max)
+                }),
+                point,
+            }),
+        )
+    }
+
+    /// Each day among `sessions` that tested `lift`, with the repetitions
+    /// tested, from the prescription in force that day.
+    ///
+    /// **Only days a plan covers are looked up**: no lift has a test before
+    /// its first mesocycle.
+    async fn planned(
+        &self,
+        plans: &[Plan],
+        sessions: &[Performance],
+        lift: RepsExercise,
+    ) -> Result<Vec<(Date, RepCount)>, StoreError> {
+        let first = plans
+            .iter()
+            .filter_map(Plan::gym)
+            .flat_map(Mesocycles::mesocycles)
+            .filter(|mesocycle| mesocycle.primary_exercise() == Exercise::Reps(lift))
+            .map(|mesocycle| Occupies::span(mesocycle).start())
+            .min();
+        let Some(first) = first else {
+            return Ok(Vec::new());
+        };
+        let mut prescribed = Vec::new();
+        for day in sessions_of(sessions, lift) {
+            if day < first {
+                continue;
+            }
+            if let Some((_, prescription)) = self.prescribed.issued_for(day).await? {
+                prescribed.push(prescription);
+            }
+        }
+        Ok(planned_tests(plans, &prescribed, lift))
+    }
+
     /// Each lift's tests among `sessions`, the performances of the lifts.
     async fn drawn(
         &self,
@@ -265,6 +329,16 @@ where
         }
         Ok(read)
     }
+}
+
+/// What the record says a lift stands at (#249), what an entry test is
+/// offered to aim at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heaviest {
+    /// The session it was read from, and the set.
+    pub point: Point,
+    /// The estimate, on the lift's plate grid.
+    pub on_the_grid: Kg,
 }
 
 /// Each lift's 1RM tests and its estimates over the macrocycle, from one read

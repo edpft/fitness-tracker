@@ -32,6 +32,12 @@ pub(crate) fn estimated(store: &Store) -> Estimated {
     EstimatedOneRepMax::new(Rts, store.adapter(SqlitePerformances::new))
 }
 
+/// What the record says a lift stands at, through
+/// [`OneRepMaxTests::heaviest`] (#249).
+pub fn standing(store: &Store, zone: &OperatorZone) -> Tests {
+    tests(store, zone)
+}
+
 /// Each lift's 1RM tests over `store`.
 pub(crate) fn tests(store: &Store, zone: &OperatorZone) -> Tests {
     OneRepMaxTests::new(

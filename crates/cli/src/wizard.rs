@@ -29,14 +29,12 @@ use std::io::{IsTerminal, Write};
 
 use application::{
     DiaryStore as _, ExerciseHistory, GenerationParameterStore, PlanAuthor as _, PlanStore as _,
-    PlannedWith, ProgressionStore, WorkoutStore, prescribe::Authoring,
+    PlannedWith, ProgressionStore, WorkoutStore, one_rep_max::Heaviest, prescribe::Authoring,
 };
 use configurator::store::Store;
 use domain::{
-    gym::{
-        Load,
-        exercise::{Exercise, RepsExercise},
-    },
+    analytical::one_rep_max::Point,
+    gym::exercise::{Exercise, RepsExercise},
     measure::{Kg, RepCount},
     normalised::OperatorZone,
     plan::{Mesocycles, Plan, PlanName},
@@ -46,7 +44,7 @@ use domain::{
     prescription::{
         Anchor, AnchorProvenance, Authored, AuthoredSecondary, ByIntensity, Calendar, EntryTest,
         Fill, GymMesocycle, InvalidBlock, LoadSteps, PrimaryPattern, Scales, Secondary, Section,
-        Skip, SlotFills, SlotId, StaticFill, authored::Shape, block::Block as BlockPlan, rep_max,
+        Skip, SlotFills, SlotId, StaticFill, authored::Shape, block::Block as BlockPlan,
     },
     provider::{ExternalProgramme, ProgrammeName, ProvidedFrom, Provider},
     schedule::Diary,
@@ -631,103 +629,41 @@ fn describe(plan: BlockPlan) {
     println!("  The last realisation week is the exit test.");
 }
 
-/// What the record says the primary is worth, as a one-rep maximum.
-struct Best {
-    /// The set's own load and repetitions, so the operator can see what the
-    /// number was read off rather than being handed a figure.
-    load: Kg,
-    reps: u32,
-    on: Date,
-    /// Converted through the repetition-maximum table, and quantised onto the
-    /// grid the exercise is loaded on.
-    maximum: Kg,
-}
-
-/// What a completed set is worth as a one-rep maximum.
-///
-/// The same published table the block's own percentages run on
-/// ([`rep_max`]), applied in the other direction: a set of `n` at zero in
-/// reserve *is* an `n`-rep maximum, so dividing by its share gives the one-rep
-/// maximum it implies.
-impl Best {
-    /// The set this was read off, as the operator would say it.
-    ///
-    /// **The set, not just the number.** A maximum handed over bare is a figure
-    /// to be trusted or not; the set behind it is something he can recognise.
-    fn describe(&self, lift: &str) -> String {
-        if self.reps == 1 {
-            format!("your best {lift} is {}kg, on {}", self.load, self.on)
-        } else {
-            format!(
-                "your best {lift} is {}kg × {}, on {} — a maximum of {}kg",
-                self.load, self.reps, self.on, self.maximum,
-            )
-        }
-    }
-}
-
-fn as_one_rep_max(load: Kg, reps: RepCount) -> Option<Kg> {
-    let points = i64::from(rep_max(reps)?.as_basis_points());
-    let grams = i64::try_from(load.as_grams())
-        .ok()?
-        .checked_mul(10_000)?
-        .checked_div(points)?;
-    Some(Kg::from_grams(u64::try_from(grams).ok()?))
-}
-
-/// The best one-rep maximum the record implies for a lift.
-///
-/// **Every completed set is a candidate, not just the heaviest.** A triple at 85
-/// implies more than a single at 88, and the block's own percentages already
-/// agree — so the comparison is made in the unit the anchor is stated in rather
-/// than in bare load.
-///
-/// **Warm-ups among them** (issue #127). The record holds six back squat days
-/// whose heaviest completed set is a bridging single tagged warm-up, and a
-/// single at 92.5 is evidence about a maximum whatever the source called it. It
-/// moves no number the record currently implies — the working sets win on every
-/// lift — which is the point: the narrowing was wrong rather than load-bearing.
+/// What the record says `lift` stands at through `to`, read as the 1RM chart
+/// reads it (#249): the RTS chart over every session, a test day as its test.
 ///
 /// `None` where nothing has been performed, which is a real state: an exercise
 /// exists before it is prescribed and is prescribed before it has been done.
-async fn best_of(
-    history: &(impl ExerciseHistory + Sync),
+async fn standing(
+    store: &Store,
+    zone: &OperatorZone,
     lift: RepsExercise,
+    to: Date,
     scale: Option<&LoadSteps>,
-) -> Result<Option<Best>, Failure> {
-    let performances = history
-        .performances(lift)
+) -> Result<Option<Heaviest>, Failure> {
+    configurator::one_rep_max::standing(store, zone)
+        .heaviest(lift, to, scale)
         .await
-        .map_err(|error| Failure::message(error.to_string(), exit::STORE))?;
-
-    let mut best: Option<Best> = None;
-    for (performance, _) in performances {
-        for set in &performance.sets {
-            let Load::Absolute(load) = set.load() else {
-                continue;
-            };
-            let Some(reps) = set.reps() else {
-                continue;
-            };
-            let Some(maximum) = as_one_rep_max(load, reps) else {
-                continue;
-            };
-            let maximum = scale.map_or(maximum, |steps| steps.quantise(maximum));
-            if best
-                .as_ref()
-                .is_none_or(|held| maximum.as_grams() > held.maximum.as_grams())
-            {
-                best = Some(Best {
-                    load,
-                    reps: reps.as_u32(),
-                    on: performance.on(),
-                    maximum,
-                });
-            }
-        }
-    }
-    Ok(best)
+        .map_err(|error| Failure::message(error.to_string(), exit::STORE))
 }
+
+/// The session the record's standing was read off, as the operator would say
+/// it.
+///
+/// **The set, not just the number.** A maximum handed over bare is a figure to
+/// be trusted or not; the set behind it is something he can recognise.
+fn describe_standing(heaviest: &Heaviest, lift: &str) -> String {
+    let Point { on, estimate, .. } = heaviest.point;
+    if estimate.one_rep_max == estimate.load {
+        format!("your best {lift} is {}kg, on {on}", estimate.load)
+    } else {
+        format!(
+            "your best {lift} is {estimate}, on {on} — a maximum of {}kg",
+            heaviest.on_the_grid,
+        )
+    }
+}
+
 /// The anchor, once the load and where it came from are settled.
 ///
 /// **No ceiling is ever asked for here.** `Anchor::failed` is what an entry test
@@ -895,11 +831,11 @@ pub fn ask_lift(template: &str, pattern: PrimaryPattern) -> Result<RepsExercise,
 async fn ask_mesocycle(
     template: &'static str,
     diary: &Diary,
-    history: &(impl ExerciseHistory + Sync),
+    (store, zone): (&Store, &OperatorZone),
     parameters: &Ready,
 ) -> Result<(PlanName, Authored), Failure> {
     match template {
-        "test" => ask_test(diary, history, parameters).await,
+        "test" => ask_test(diary, (store, zone), parameters).await,
         "sbs" => ask_climb(Climbing::Sbs, diary),
         "linear" => ask_climb(Climbing::Linear, diary),
         _ => ask_climb(Climbing::Block, diary),
@@ -911,7 +847,7 @@ async fn ask_mesocycle(
 /// start alone.
 async fn ask_test(
     diary: &Diary,
-    history: &(impl ExerciseHistory + Sync),
+    (store, zone): (&Store, &OperatorZone),
     parameters: &Ready,
 ) -> Result<(PlanName, Authored), Failure> {
     println!("A test: one week, measuring.\n");
@@ -920,7 +856,7 @@ async fn ask_test(
     let primary = lift.name();
 
     let scale = parameters.scales.for_exercise(Exercise::Reps(lift));
-    let best = best_of(history, lift, scale).await?;
+    let best = standing(store, zone, lift, common.start, scale).await?;
 
     println!("\nwhat should the test aim at?");
     // **Deferring is the ordinary case**: a test between two programmes is for
@@ -930,7 +866,7 @@ async fn ask_test(
     // it to measure one.
     let asserted = match best.as_ref() {
         Some(best) => {
-            println!("  {}", best.describe(primary));
+            println!("  {}", describe_standing(best, primary));
             println!("   1. whatever the record says the lift is at by then");
             println!("   2. a number of my own");
             let choice = ask_until("  which? [1] ", |typed| match typed {
@@ -978,15 +914,17 @@ async fn ask_test(
     let secondary = match ask_secondary(common.pattern)? {
         None => None,
         Some((pattern, lift)) => {
-            let best = best_of(
-                history,
+            let best = standing(
+                store,
+                zone,
                 lift,
+                common.start,
                 parameters.scales.for_exercise(Exercise::Reps(lift)),
             )
             .await?;
             println!("\nwhat should the {} test aim at?", lift.name());
             if let Some(best) = best.as_ref() {
-                println!("  {}", best.describe(lift.name()));
+                println!("  {}", describe_standing(best, lift.name()));
             }
             // A lift's first test has nothing behind it to read, so this is
             // asked where the primary's could be deferred.
@@ -1231,7 +1169,7 @@ pub async fn add(store: &Store, zone: &OperatorZone) -> Result<(), Failure> {
         .map_err(|error| Failure::message(error.to_string(), exit::STORE))?;
 
     let template = ask_template()?;
-    let (name, answers) = ask_mesocycle(template, &diary, &history, &parameters).await?;
+    let (name, answers) = ask_mesocycle(template, &diary, (store, zone), &parameters).await?;
 
     println!("\nAnd the slots. A number picks from the list; anything else is read");
     println!("as an exercise, so something you have never done is one word away.");
@@ -1351,7 +1289,7 @@ pub struct GymOutline<'a> {
 fn ask_entry_test(
     lift: RepsExercise,
     published: &ExternalProgramme,
-    best: Option<&Best>,
+    best: Option<&Heaviest>,
     start: Date,
 ) -> Result<Shape, Failure> {
     println!("\nthe entry test");
@@ -1367,10 +1305,10 @@ fn ask_entry_test(
     // after it — this test's own result included — is read from the record.
     let asserted = match best {
         Some(best) => {
-            println!("  {}", best.describe(lift.name()));
+            println!("  {}", describe_standing(best, lift.name()));
             println!(
                 "   1. what the record stands at{:>13}",
-                format!("{}kg", best.maximum)
+                format!("{}kg", best.on_the_grid)
             );
             println!("   2. a number of my own");
             let choice = ask_until("  which? [1] ", |typed| match typed {
@@ -1379,8 +1317,8 @@ fn ask_entry_test(
                 other => Err(format!("{other:?} is not one of the two")),
             })?;
             if choice == 1 {
-                // Arithmetic over a set taken to failure, dated to that set.
-                anchor(best.maximum, best.on, AnchorProvenance::Estimated)?
+                // The RTS chart over that session, dated to it.
+                anchor(best.on_the_grid, best.point.on, AnchorProvenance::Estimated)?
             } else {
                 anchor(
                     ask_until("  what should it aim at? ", declared_load)?,
@@ -1449,7 +1387,7 @@ pub async fn gym_side(
     let fills = ask_fills(&history, pattern, Exercise::Reps(lift), None).await?;
 
     let scale = parameters.scales.for_exercise(Exercise::Reps(lift));
-    let best = best_of(&history, lift, scale).await?;
+    let best = standing(store, zone, lift, start, scale).await?;
 
     let entry = ask_entry_test(lift, published, best.as_ref(), start)?;
 

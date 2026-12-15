@@ -313,6 +313,26 @@ pub fn points<E: OneRepMaxEstimator>(
     points
 }
 
+/// What the record says `lift` stands at: the heaviest of every session's
+/// point, read as [`points`] reads each, the earliest of equal ones (#249).
+///
+/// **A test day reads as a test**, its heaviest completed set, so a 1RM test
+/// taken as unrated singles counts, as it did before the RTS chart read the
+/// rest.
+pub fn heaviest<E: OneRepMaxEstimator>(
+    estimator: &E,
+    performances: &[Performance],
+    lift: RepsExercise,
+    tests: &[(Date, RepCount)],
+) -> Option<Point> {
+    points(estimator, performances, lift, tests)
+        .into_iter()
+        .fold(None, |best: Option<Point>, point| match best {
+            Some(held) if held.estimate.one_rep_max >= point.estimate.one_rep_max => Some(held),
+            _ => Some(point),
+        })
+}
+
 /// Every session's estimate of `lift` over the body mass `against` reads off
 /// its own weigh-in, oldest first. A session with no weigh-in that day, or
 /// one that states no such mass, has none.
