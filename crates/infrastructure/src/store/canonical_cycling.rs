@@ -722,18 +722,7 @@ impl RiddenSessionLog for SqliteCanonicalCyclingSessionStore {
     async fn ridden_between(&self, from: Date, to: Date) -> Result<Vec<RiddenSession>, StoreError> {
         // Widened in SQL and narrowed in Rust, because the day depends on the
         // zone on each row.
-        let lower = from
-            .checked_sub(jiff::Span::new().days(1))
-            .map_err(|_| StoreError::Corrupt {
-                detail: "a date before the calendar".to_owned(),
-            })?
-            .to_string();
-        let upper = to
-            .checked_add(jiff::Span::new().days(2))
-            .map_err(|_| StoreError::Corrupt {
-                detail: "a date beyond the calendar".to_owned(),
-            })?
-            .to_string();
+        let (lower, upper) = super::canonical_gym::widened(from, to)?;
 
         let rows = sqlx::query!(
             r#"
