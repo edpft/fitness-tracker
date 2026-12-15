@@ -29,7 +29,10 @@ use std::io::{IsTerminal, Write};
 
 use application::{
     DiaryStore as _, ExerciseHistory, GenerationParameterStore, PlanAuthor as _, PlanStore as _,
-    PlannedWith, ProgressionStore, WorkoutStore, one_rep_max::Heaviest, prescribe::Authoring,
+    PlannedWith, ProgressionStore, WorkoutStore,
+    offer::{self, Offer},
+    one_rep_max::Heaviest,
+    prescribe::Authoring,
 };
 use configurator::store::Store;
 use domain::{
@@ -43,8 +46,9 @@ use domain::{
     // divides into.
     prescription::{
         Anchor, AnchorProvenance, Authored, AuthoredSecondary, ByIntensity, Calendar, EntryTest,
-        Fill, GymMesocycle, InvalidBlock, LoadSteps, PrimaryPattern, Scales, Secondary, Section,
-        Skip, SlotFills, SlotId, StaticFill, authored::Shape, block::Block as BlockPlan,
+        Fill, GymMesocycle, InvalidBlock, LoadSteps, PrimaryPattern, Scales, Secondary, Skip,
+        SlotFills, SlotId, StaticFill, authored::Shape, block::Block as BlockPlan,
+        candidates::SlotQuestion,
     },
     provider::{ExternalProgramme, ProgrammeName, ProvidedFrom, Provider},
     schedule::Diary,
@@ -106,47 +110,21 @@ fn parse_count(what: &str, typed: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{typed:?} is not a number of {what}"))
 }
 
-/// A slot's candidates, most-performed first.
-///
-/// **The record decides the order and the operator decides the list.** Sorting
-/// by what has been performed puts the answer he usually gives at the top; the
-/// list itself is his, because which exercises belong in a slot is preference
-/// rather than a fact about anybody.
+/// A slot's candidates, most-performed first, from [`offer::offers`].
 async fn offered(
     history: &(impl ExerciseHistory + Sync),
     slot: SlotId,
-) -> Result<Vec<(String, Option<usize>)>, Failure> {
-    let mut offers = Vec::new();
-    for key in domain::prescription::candidates::for_slot(slot) {
-        // **Only repetitions have a count to show.** `ExerciseHistory` answers
-        // for exercises counted in reps, because that is what progression
-        // needs — so a hold has no number here. Printing "never performed"
-        // beside a couch stretch done every session would be worse than
-        // printing nothing, which is what `None` renders as.
-        let performed = match Exercise::named(key) {
-            Some(Exercise::Reps(exercise)) => Some(
-                history
-                    .performances(exercise)
-                    .await
-                    .map_err(|error| Failure::message(error.to_string(), exit::STORE))?
-                    .len(),
-            ),
-            _ => None,
-        };
-        offers.push(((*key).to_owned(), performed));
-    }
-
-    // Stable: equal counts keep the operator's own order, which is the
-    // tie-break he stated in `docs/slot-candidates.md`.
-    offers.sort_by_key(|(_, performed)| std::cmp::Reverse(performed.unwrap_or(0)));
-    Ok(offers)
+) -> Result<Vec<Offer>, Failure> {
+    offer::offers(history, slot)
+        .await
+        .map_err(|error| Failure::message(error.to_string(), exit::STORE))
 }
 
 /// What the operator reads for an offered key: its name where the vocabulary
 /// has it, and the key itself where it does not.
 ///
-/// **The fallback is not a second rendering.** Every key a candidate list
-/// offers names an exercise, and `ask_exercise` refuses one that does not; this
+/// **The fallback is not a second rendering.** Every key a primary's list
+/// offers names an exercise, and [`ask_lift`] refuses one that does not; this
 /// only declines to hide a key behind a blank while the list is printed.
 fn named(key: &str) -> &str {
     Exercise::named(key).map_or(key, |exercise| exercise.name())
@@ -156,7 +134,7 @@ fn named(key: &str) -> &str {
 ///
 /// A number picks from the list; anything else is read as a vocabulary key, so
 /// an exercise nobody thought to offer is one word rather than an impossibility.
-fn ask_exercise(slot: SlotId, offers: &[(String, Option<usize>)]) -> Result<Exercise, Failure> {
+fn ask_exercise(slot: SlotId, offers: &[Offer]) -> Result<Exercise, Failure> {
     ask_exercise_after(slot, &[], offers)
 }
 
@@ -164,50 +142,51 @@ fn ask_exercise(slot: SlotId, offers: &[(String, Option<usize>)]) -> Result<Exer
 fn ask_exercise_after(
     slot: SlotId,
     said: &[String],
-    offers: &[(String, Option<usize>)],
+    offers: &[Offer],
 ) -> Result<Exercise, Failure> {
     println!("\n{slot}");
     for line in said {
         println!("  {line}");
     }
-    for (at, (key, performed)) in offers.iter().enumerate() {
-        let seen = match performed {
+    for (at, offer) in offers.iter().enumerate() {
+        let seen = match offer.performed {
             None => String::new(),
             Some(0) => "never performed".to_owned(),
             Some(1) => "1 session".to_owned(),
             Some(many) => format!("{many} sessions"),
         };
-        println!("  {:>2}. {:<48} {seen}", at + 1, named(key));
+        println!(
+            "  {:>2}. {:<48} {seen}",
+            at.saturating_add(1),
+            offer.exercise.name()
+        );
     }
 
     let question = format!(
         "  which? [{}] ",
-        offers.first().map_or("", |(key, _)| named(key))
+        offers.first().map_or("", |offer| offer.exercise.name())
     );
     ask_until(&question, |typed| {
-        // **The offer is a vocabulary key either way.** A number picks one off
-        // the list and a word is looked up, and both end at the same
-        // `Exercise` — so a key that no longer names an exercise is caught here
-        // rather than several hundred lines later.
-        let key = if typed.is_empty() {
+        // A number picks one off the list, and a word is looked up as a
+        // vocabulary key.
+        if typed.is_empty() {
             offers
                 .first()
-                .map(|(key, _)| key.clone())
-                .ok_or_else(|| "nothing is offered; name an exercise".to_owned())?
+                .map(|offer| offer.exercise)
+                .ok_or_else(|| "nothing is offered; name an exercise".to_owned())
         } else if let Ok(number) = typed.parse::<usize>() {
             offers
                 .get(number.wrapping_sub(1))
-                .map(|(key, _)| key.clone())
-                .ok_or_else(|| format!("there is no {number} on the list"))?
+                .map(|offer| offer.exercise)
+                .ok_or_else(|| format!("there is no {number} on the list"))
         } else {
-            typed.to_owned()
-        };
-        Exercise::named(&key).ok_or_else(|| {
-            format!(
-                "{key:?} is not an exercise — pick a number, or name one from \
-                 the vocabulary"
-            )
-        })
+            Exercise::named(typed).ok_or_else(|| {
+                format!(
+                    "{typed:?} is not an exercise — pick a number, or name one \
+                     from the vocabulary"
+                )
+            })
+        }
     })
 }
 
@@ -285,61 +264,49 @@ async fn ask_single(
     primary: Exercise,
     secondary: Option<(PrimaryPattern, Exercise)>,
 ) -> Result<Fill<Exercise>, Failure> {
-    // **Each lift fills its own slot on its own session** (#973): the primary
-    // on the heavier, the secondary on the lighter. What is left of the two
-    // lower slots is the other session's accessory, which is what is asked.
-    if let Some((secondary_pattern, lift)) = secondary {
-        let primary_here = slot == pattern.slot();
-        let secondary_here = slot == secondary_pattern.slot();
-        if primary_here || secondary_here {
-            let (lower, higher) = match (primary_here, secondary_here) {
-                (true, true) => {
-                    println!("\n{slot}");
-                    println!("  {} — the secondary, on the lighter session", lift.name());
-                    println!("  {} — the primary, on the heavier", primary.name());
-                    (lift, primary)
-                }
-                (true, false) => {
-                    let said = [
-                        format!("{} — the primary, on the heavier session", primary.name()),
-                        "and on the lighter session, the accessory:".to_owned(),
-                    ];
-                    let offers = offered(history, slot).await?;
-                    (ask_exercise_after(slot, &said, &offers)?, primary)
-                }
-                (false, _) => {
-                    let said = [
-                        format!("{} — the secondary, on the lighter session", lift.name()),
-                        "and on the heavier session, the accessory:".to_owned(),
-                    ];
-                    let offers = offered(history, slot).await?;
-                    (lift, ask_exercise_after(slot, &said, &offers)?)
-                }
-            };
-            return Ok(Fill::Alternating(ByIntensity { lower, higher }));
+    let may_alternate = match slot.question(pattern, primary, secondary) {
+        SlotQuestion::Stated(Fill::Same(lift)) => {
+            println!("\n{slot}");
+            println!("  {} — the primary, so it fills its own slot", lift.name());
+            return Ok(Fill::Same(lift));
         }
-    }
-
-    // **The primary pattern's slot is the primary lift.** Authoring refuses a
-    // programme that names one exercise as its primary and fills that slot with
-    // another, and rightly — the ladder and the slot would be climbing different
-    // things. So it is stated rather than asked, and the operator cannot answer
-    // his way into a programme that will not author.
-    if slot == pattern.slot() {
-        println!("\n{slot}");
-        println!(
-            "  {} — the primary, so it fills its own slot",
-            primary.name()
-        );
-        return Ok(Fill::Same(primary));
-    }
+        SlotQuestion::Stated(Fill::Alternating(lifts)) => {
+            println!("\n{slot}");
+            println!(
+                "  {} — the secondary, on the lighter session",
+                lifts.lower.name()
+            );
+            println!("  {} — the primary, on the heavier", lifts.higher.name());
+            return Ok(Fill::Alternating(lifts));
+        }
+        SlotQuestion::Accessory { lift, lift_on } => {
+            let (which, here, other) = match lift_on {
+                Relative::Higher => ("primary", "heavier", "lighter"),
+                Relative::Lower => ("secondary", "lighter", "heavier"),
+            };
+            let said = [
+                format!("{} — the {which}, on the {here} session", lift.name()),
+                format!("and on the {other} session, the accessory:"),
+            ];
+            let offers = offered(history, slot).await?;
+            let accessory = ask_exercise_after(slot, &said, &offers)?;
+            return Ok(Fill::Alternating(match lift_on {
+                Relative::Higher => ByIntensity {
+                    lower: accessory,
+                    higher: lift,
+                },
+                Relative::Lower => ByIntensity {
+                    lower: lift,
+                    higher: accessory,
+                },
+            }));
+        }
+        SlotQuestion::Choice { may_alternate } => may_alternate,
+    };
 
     let offers = offered(history, slot).await?;
     let exercise = ask_exercise(slot, &offers)?;
-
-    // A hold is the authored duration on every session, so there is nothing to
-    // alternate: asking would be offering a distinction that does not exist.
-    if matches!(slot.section(), Section::Mobility) {
+    if !may_alternate {
         return Ok(Fill::Same(exercise));
     }
 
