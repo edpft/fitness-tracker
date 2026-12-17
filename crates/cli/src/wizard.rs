@@ -41,7 +41,7 @@ use domain::{
     measure::{Kg, RepCount},
     normalised::OperatorZone,
     plan::{Mesocycles, Plan, PlanName},
-    planner::{Discipline, Relative, SessionRole, TrainingWeek},
+    planner::{BlockWeekError, Discipline, Relative, SessionRole, TrainingWeek},
     // The periodised block, named for what it holds: the plan a duration
     // divides into.
     prescription::{
@@ -429,24 +429,12 @@ fn ask_pattern() -> Result<PrimaryPattern, Failure> {
 /// where the ladder gates and where an entry test is taken, so a week with none
 /// is a week no block can advance in.
 fn gym_week(diary: &Diary, start: Date) -> Result<(TrainingWeek, SessionRole), Failure> {
-    let Some(week) = diary.training_week(start, Discipline::Gym) else {
-        return Err(usage(format!(
-            "the schedule gives the gym no day of the week as of {start}, so there \
-             is nothing for a mesocycle to run on. Record the week first: \
-             fitness schedule add"
-        )));
-    };
-
-    let gating = SessionRole::new(Relative::Higher, Relative::Lower);
-    if !week.offers(gating) {
-        return Err(usage(format!(
-            "the gym's week as of {start} is {} — a block gates on the \
-             higher-intensity session and takes its test in one, so it cannot run \
-             in a week that holds none",
-            week.describe()
-        )));
-    }
-
+    let (week, gating) = diary.block_week(start).map_err(|error| match error {
+        BlockWeekError::NoGymDays { .. } => usage(format!(
+            "{error}. Record the week first: fitness schedule add"
+        )),
+        BlockWeekError::NoHigherIntensity { .. } => usage(error),
+    })?;
     println!(
         "\nthe schedule gives the gym {} as of {start}.",
         week.describe()
@@ -1236,6 +1224,8 @@ pub struct GymOutline<'a> {
     pub published: &'a ExternalProgramme,
     /// Progressions after the entry test.
     pub progressions: usize,
+    /// The schedule, read once for the whole plan.
+    pub diary: &'a Diary,
 }
 
 /// The week the plan opens on, measuring the lift the rest of it is about.
@@ -1338,16 +1328,12 @@ pub async fn gym_side(
         lift,
         published,
         progressions,
+        diary,
     } = *outline;
     let history = store.exercise_history();
-    let diary = store
-        .diary()
-        .diary()
-        .await
-        .map_err(|error| Failure::message(error.to_string(), exit::STORE))?;
 
     println!("\nthe gym side: asked once, for the whole plan\n");
-    let (week, _) = gym_week(&diary, start)?;
+    let (week, _) = gym_week(diary, start)?;
 
     println!("\nAnd the slots. A number picks from the list; anything else is read");
     println!("as an exercise, so something you have never done is one word away.");
@@ -1382,7 +1368,7 @@ pub async fn gym_side(
             shape,
             secondary: None,
         };
-        let skips = interruptions(&diary, &answers);
+        let skips = interruptions(diary, &answers);
         mesocycles.push(
             domain::prescription::authored::mesocycle(
                 answers,

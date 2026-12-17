@@ -42,8 +42,8 @@ mod week;
 pub use arrange::{LastSession, Limits, arrange, last_session, ordinary_allocations};
 pub use role::{Relative, SessionRole, UnknownRelative};
 pub use week::{
-    Allocation, Arrangement, Discipline, NoTrainingDays, RecordedSession, ScheduledSlot,
-    TrainingWeek, UnknownDiscipline, accounted,
+    Allocation, Arrangement, BlockWeekError, Discipline, NoTrainingDays, RecordedSession,
+    RidingDaysError, ScheduledSlot, TrainingWeek, UnknownDiscipline, accounted,
 };
 
 /// What answers for one slot.

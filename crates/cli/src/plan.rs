@@ -29,10 +29,10 @@
 //! the half-written intermediate state #73 named, without merging the two
 //! wizards.
 
-use domain::planner::Arrangement as _;
+use domain::planner::Arrangement;
 
 use application::{
-    Authored, DiaryStore, PlanAuthor as _, PlanStore as _, PublishedCycling,
+    Authored, DiaryStore as _, PlanAuthor as _, PlanStore as _, PublishedCycling,
     published::{self, BuildError},
 };
 use configurator::{access::Peloton, store::Store};
@@ -42,9 +42,10 @@ use domain::{
     macrocycle::{Chain, PROGRESSIONS},
     normalised::OperatorZone,
     plan::{Mesocycles, Plan, PlanName},
-    planner::Discipline,
+    planner::RidingDaysError,
     prescription::{PublishedSbs, sbs},
     provider::MesocycleProvider as _,
+    schedule::Diary,
 };
 use jiff::civil::{Date, Weekday};
 
@@ -126,7 +127,13 @@ pub async fn generate(
     // The days are read before anything is fetched: a schedule that says
     // nothing about the start date makes the whole run pointless, and finding
     // that out after a minute of requests is a minute wasted.
-    let riding_days = cycling_weekdays(&store.diary(), start).await?;
+    // Read once, for both sides of the plan.
+    let diary = store
+        .diary()
+        .diary()
+        .await
+        .map_err(|error| Failure::message(error.to_string(), exit::STORE))?;
+    let riding_days = riding_days(&diary, start)?;
 
     // **The count, not the read count.** How many classes have had their
     // detail read is not what matters here: the refresh reads the classes the
@@ -182,6 +189,7 @@ pub async fn generate(
         start,
         gym,
         lift,
+        &diary,
         &riding_days,
         test.as_ref().map(|week| (testing, week)),
         &taken,
@@ -189,40 +197,16 @@ pub async fn generate(
     .await
 }
 
-/// Which weekdays the schedule gives cycling, as of the start date.
-///
-/// **The schedule says which days are cycling's, and the programme says which
-/// session each rides.** That is the same split the gym wizard uses: the diary
-/// offers the discipline's ordinary days, and what runs on them is the
-/// programme's to fix.
-pub async fn cycling_weekdays(
-    diary: &(impl DiaryStore + Sync),
-    start: Date,
-) -> Result<Vec<Weekday>, Failure> {
-    let diary = diary
-        .diary()
-        .await
-        .map_err(|error| Failure::message(error.to_string(), exit::SOURCE))?;
-
-    let Some(days) = diary.ordinarily(start, Discipline::Cycling) else {
-        return Err(Failure::message(
-            format!(
-                "the schedule says nothing about {start}, so there is no way to know \
-                 which days are cycling's. Record the week first: fitness schedule add"
-            ),
+/// Which weekdays the schedule gives cycling, as of the start date, by
+/// [`Arrangement::riding_days`].
+fn riding_days(diary: &Diary, start: Date) -> Result<Vec<Weekday>, Failure> {
+    diary.riding_days(start).map_err(|error| match error {
+        RidingDaysError::Unscheduled { .. } => Failure::message(
+            format!("{error}. Record the week first: fitness schedule add"),
             exit::USAGE,
-        ));
-    };
-    if days.is_empty() {
-        return Err(Failure::message(
-            format!(
-                "the schedule gives cycling no day of the week as of {start}, so \
-                 there is nothing for a plan to run on"
-            ),
-            exit::USAGE,
-        ));
-    }
-    Ok(days)
+        ),
+        RidingDaysError::NoDays { .. } => Failure::message(error.to_string(), exit::USAGE),
+    })
 }
 
 /// Offer a numbered list and take one.
@@ -288,6 +272,7 @@ async fn author(
     start: Date,
     gym: PublishedSbs,
     lift: RepsExercise,
+    diary: &Diary,
     riding_days: &[Weekday],
     test: Option<(&CyclingProgramme, &ProvidedWeek)>,
     taken: &[&Offered<'_>],
@@ -332,6 +317,7 @@ async fn author(
             lift,
             published: &published,
             progressions: PROGRESSIONS,
+            diary,
         },
     )
     .await?;

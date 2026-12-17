@@ -667,3 +667,48 @@ fn the_next_slot_takes_it_whatever_day_it_is() {
         vec![(date(2026, 9, 22), easier()), (date(2026, 9, 26), harder())],
     );
 }
+
+/// #249: a block opens on the operator's week, gating on its harder gym day.
+#[test]
+fn a_block_opens_on_the_week_gating_on_its_higher_intensity_session() {
+    let Ok(diary) = diary() else {
+        panic!("the operator's week")
+    };
+    let Ok((week, gating)) = diary.block_week(date(2027, 1, 4)) else {
+        panic!("the gym has a harder day")
+    };
+    assert_eq!(gating, harder());
+    assert!(week.offers(gating));
+}
+
+#[test]
+fn a_block_cannot_open_before_the_schedule_begins() {
+    let Ok(diary) = diary() else {
+        panic!("the operator's week")
+    };
+    assert_eq!(
+        diary.block_week(date(2025, 12, 29)).map(|_| ()),
+        Err(domain::planner::BlockWeekError::NoGymDays {
+            start: date(2025, 12, 29)
+        })
+    );
+}
+
+/// #249: cycling rides the days the schedule gives it, and a date before the
+/// schedule says nothing.
+#[test]
+fn cycling_rides_the_days_the_schedule_gives_it() {
+    let Ok(diary) = diary() else {
+        panic!("the operator's week")
+    };
+    assert_eq!(
+        diary.riding_days(date(2027, 1, 4)),
+        Ok(vec![Weekday::Wednesday, Weekday::Sunday])
+    );
+    assert_eq!(
+        diary.riding_days(date(2025, 12, 29)),
+        Err(domain::planner::RidingDaysError::Unscheduled {
+            start: date(2025, 12, 29)
+        })
+    );
+}
