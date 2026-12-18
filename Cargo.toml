@@ -113,7 +113,7 @@ quick-xml = "0.42.0"
 # `watch` channel into the event stream: a page that connects mid-run gets where
 # the run has got to first, then each change.
 axum = "0.8.9"
-maud = { version = "0.27.0", features = ["axum"] }
+maud = { version = "0.28.0", features = ["axum"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 
 # Test-only.
