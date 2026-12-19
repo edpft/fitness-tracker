@@ -152,7 +152,7 @@ pub async fn plan(
             let record = standing(store, zone, stated, lift).await?;
             Some(
                 planning::anchor(record.as_ref(), secondary, start)?
-                    .ok_or(PlanningError::NoTarget { lift: lift.name() })?,
+                    .ok_or_else(|| PlanningError::NoTarget { lift: lift.name() })?,
             )
         }
         None => None,
