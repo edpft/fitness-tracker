@@ -198,8 +198,8 @@ impl GymMesocycle {
         match self {
             Self::Test(test) => test.secondary(),
             Self::Progression(Progression::Provided { cycle, .. }) => cycle.secondary(),
-            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_))
-            | Self::Recovery(_) => None,
+            Self::Recovery(recovery) => recovery.secondary(),
+            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_)) => None,
         }
     }
 
@@ -208,8 +208,8 @@ impl GymMesocycle {
     /// # Errors
     ///
     /// [`InconsistentMesocycle`] where the secondary does not fill its slot or
-    /// has no programme to follow, or where this mesocycle is neither a test
-    /// week nor a provided cycle, which are the two that run one.
+    /// has no programme to follow, or where this mesocycle is a linear
+    /// progression or a block, which run none.
     pub fn with_secondary(
         self,
         secondary: Secondary,
@@ -226,8 +226,15 @@ impl GymMesocycle {
                     cycle: cycle.with_secondary(secondary)?,
                 }))
             }
-            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_))
-            | Self::Recovery(_) => Err(InconsistentMesocycle::SecondaryNeedsATestOrProvidedCycle),
+            Self::Recovery(recovery) => {
+                if asserted.is_some() {
+                    return Err(InconsistentMesocycle::SecondaryAssertsOutsideATest);
+                }
+                Ok(Self::Recovery(recovery.with_secondary(secondary)?))
+            }
+            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_)) => {
+                Err(InconsistentMesocycle::SecondaryNeedsATestOrProvidedCycle)
+            }
         }
     }
 
@@ -274,8 +281,8 @@ impl GymMesocycle {
                     cycle: cycle.as_secondary()?,
                 }))
             }
-            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_))
-            | Self::Recovery(_) => None,
+            Self::Recovery(recovery) => recovery.as_secondary().map(Self::Recovery),
+            Self::Progression(Progression::Linear(_) | Progression::BlockPeriodisation(_)) => None,
         }
     }
 
@@ -545,8 +552,8 @@ pub enum InconsistentMesocycle {
     )]
     SecondaryFollowsNoProgramme,
     #[error(
-        "a secondary lift runs only beside a test week or a provided cycle, \
-         and this mesocycle is neither"
+        "a secondary lift runs only beside a test week, a provided cycle or a \
+         recovery, and this mesocycle is none of them"
     )]
     SecondaryNeedsATestOrProvidedCycle,
     #[error(

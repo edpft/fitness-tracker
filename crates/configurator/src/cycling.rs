@@ -5,7 +5,7 @@
 //! absent credential costs is the delivery and nothing else (§ 36).
 
 use application::{
-    PublishedCycling, PublishedProgrammes as _, RideDelivery, SourceError,
+    RideDelivery,
     cycling::{PrescribedRide, RideDeliveryError, RidingError},
     holding::NoHoldingRide,
 };
@@ -16,7 +16,6 @@ use domain::{
 };
 use infrastructure::peloton::{
     PelotonHoldingRides, PelotonRideDestination, catalogue::ClassCatalogue,
-    provider::PelotonProgrammes,
 };
 use jiff::civil::Date;
 
@@ -107,35 +106,4 @@ pub async fn holding(
         lower,
     )
     .await
-}
-
-/// How many classes the local catalogue lists.
-///
-/// # Errors
-///
-/// [`SourceError`] if the catalogue cannot be read.
-pub async fn listed(store: &Store) -> Result<u64, SourceError> {
-    let stored = store.peloton_classes();
-    Ok(ClassCatalogue::stored(&stored).held().await?.listed)
-}
-
-/// Read one published programme: every class it places, and what it trains.
-///
-/// **From the local catalogue first**, falling through to Peloton for a class
-/// it has not read only where there is a login.
-///
-/// # Errors
-///
-/// [`SourceError`] from the first class that cannot be read.
-pub async fn published(
-    store: &Store,
-    peloton: Option<&Peloton>,
-    which: PublishedCycling,
-) -> Result<domain::cycling::CyclingProgramme, SourceError> {
-    let stored = store.peloton_classes();
-    let catalogue = ClassCatalogue::over(&stored, peloton.map(|peloton| &peloton.classes));
-    store
-        .kept(PelotonProgrammes::new(catalogue))
-        .read(which)
-        .await
 }

@@ -10,12 +10,10 @@ mod gym;
 mod holidays;
 mod next;
 mod output;
-mod plan;
 mod prescribing;
 mod progress;
 mod scheduling;
 mod setup;
-mod wizard;
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -166,7 +164,6 @@ fn command() -> ClapCommand {
         .subcommand(next_command())
         .subcommand(discipline_command())
         .subcommand(cycling_command())
-        .subcommand(plan_command())
         .subcommand(prescribe_command())
         .subcommand(deliver_command())
         .subcommand(compare_command())
@@ -308,34 +305,6 @@ fn discipline_command() -> ClapCommand {
 /// 0025 settled that Peloton should be both, and it is not yet. Adding a
 /// catalogue entry pointing at streams that do not exist would make the shape
 /// look finished while `next` could only ever prescribe.
-/// `plan` — generate a plan from the providers and the constraints.
-fn plan_command() -> ClapCommand {
-    ClapCommand::new("plan")
-        .about("Generate a plan from a gym provider and a cycling provider")
-        .arg(
-            Arg::new("microcycles")
-                .long("microcycles")
-                .value_name("count")
-                .default_value("4")
-                .help("Microcycles per mesocycle"),
-        )
-        .arg(
-            Arg::new("cycling-sessions")
-                .long("cycling-sessions")
-                .value_name("count")
-                .default_value("2")
-                .help("Cycling sessions per microcycle"),
-        )
-        .arg(
-            Arg::new("gym-sessions")
-                .long("gym-sessions")
-                .value_name("count")
-                .default_value("2")
-                .help("Gym sessions per microcycle"),
-        )
-        .arg(timezone_argument())
-}
-
 fn cycling_command() -> ClapCommand {
     ClapCommand::new("cycling")
         .about("What is done on a bike: which ride is next, and what it means in watts")
@@ -413,7 +382,6 @@ fn prescribe_command() -> ClapCommand {
         ))
 }
 
-/// Add a gym mesocycle, or report the one in force.
 /// Prepare a machine.
 ///
 /// **First in the list because it is first in the order.** An operator who has
@@ -512,15 +480,11 @@ fn deliver_command() -> ClapCommand {
 
 fn mesocycle_command() -> ClapCommand {
     ClapCommand::new("mesocycle")
-        .about("Add a gym mesocycle, or report the one in force")
-        // Global across `add` and `show`, so `--timezone` may be typed on
-        // either side of the subcommand. Both need it and neither has a default.
+        .about("Report the mesocycle in force")
+        // Global, so `--timezone` may be typed on either side of `show`. It
+        // needs it and has no default.
         .arg(timezone_argument().global(true))
         .subcommand_required(true)
-        .subcommand(
-            ClapCommand::new("add")
-                .about("Ask what the block is and store it in the plan of the name given"),
-        )
         .subcommand(
             ClapCommand::new("show")
                 .about(
@@ -950,13 +914,6 @@ async fn authored_command(
             };
             Some(cycling_command_run(sub, &zone, store, credentials).await)
         }
-        "plan" => {
-            let zone = match zone(sub) {
-                Ok(zone) => zone,
-                Err(error) => return Some(Err(error.into())),
-            };
-            Some(plan_command_run(sub, store, &zone, credentials).await)
-        }
         "workouts" => Some(match sub.subcommand() {
             Some(("show", _)) => prescribing::workouts(store).await,
             _ => Err(Failure::message("no workouts command given", exit::USAGE)),
@@ -1078,41 +1035,6 @@ async fn discipline_command_run(
     .await
 }
 
-/// `plan`, once its arguments are in hand.
-async fn plan_command_run(
-    sub: &ArgMatches,
-    store: &Store,
-    zone: &domain::normalised::OperatorZone,
-    credentials: &configurator::Credentials,
-) -> Result<(), Failure> {
-    let count = |name: &str| -> Result<usize, Failure> {
-        sub.get_one::<String>(name)
-            .ok_or_else(|| Failure::message(format!("no --{name} given"), exit::USAGE))?
-            .parse::<usize>()
-            .map_err(|error| {
-                Failure::message(format!("--{name} is not a count: {error}"), exit::USAGE)
-            })
-    };
-    let gym = count("gym-sessions")?;
-    if gym != 2 {
-        return Err(Failure::message(
-            format!(
-                "the SBS chart is two sessions a microcycle and cannot answer for {gym} — \
-                 a percentage day and a repetition-maximum day"
-            ),
-            exit::USAGE,
-        ));
-    }
-    plan::generate(
-        store,
-        zone,
-        count("microcycles")?,
-        count("cycling-sessions")?,
-        credentials,
-    )
-    .await
-}
-
 /// `cycling next`, once its arguments are in hand.
 async fn cycling_command_run(
     sub: &ArgMatches,
@@ -1199,7 +1121,7 @@ pub(crate) fn to_peloton(
     }
 }
 
-/// `mesocycle add` and `mesocycle show`, once the zone is in hand.
+/// `mesocycle show`, once the zone is in hand.
 ///
 /// Its own function only because the arm outgrew the match it lived in.
 async fn mesocycle_command_run(
@@ -1208,7 +1130,6 @@ async fn mesocycle_command_run(
     zone: &domain::normalised::OperatorZone,
 ) -> Result<(), Failure> {
     match sub.subcommand() {
-        Some(("add", _)) => wizard::add(store, zone).await,
         Some(("show", show)) => {
             prescribing::standing(
                 store,

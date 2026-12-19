@@ -250,8 +250,8 @@ pub fn mesocycle(
 
     let mesocycle = shaped(
         start,
-        pattern,
-        primary_exercise,
+        (pattern, primary_exercise),
+        secondary.as_ref().map(|secondary| secondary.lift.clone()),
         week.clone(),
         shape,
         (fills, interruptions, zone),
@@ -271,11 +271,12 @@ pub fn mesocycle(
     Ok(mesocycle.with_secondary(secondary.lift, secondary.asserted)?)
 }
 
-/// The mesocycle of one shape, before any secondary lift.
+/// The mesocycle of one shape, before any secondary lift but a recovery's,
+/// whose lighter session cannot be checked without it.
 fn shaped(
     start: Date,
-    pattern: PrimaryPattern,
-    primary_exercise: Exercise,
+    (pattern, primary_exercise): (PrimaryPattern, Exercise),
+    secondary: Option<Secondary>,
     week: TrainingWeek,
     shape: Shape,
     (fills, interruptions, zone): (SlotFills, &[Skip], TimeZone),
@@ -355,6 +356,7 @@ fn shaped(
                 fills,
                 calendar,
                 programme,
+                secondary,
             )?))
         }
     }

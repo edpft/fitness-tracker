@@ -49,7 +49,7 @@ use jiff::{Timestamp, civil::Date};
 
 use crate::{
     cycling::CyclingMesocycle,
-    macrocycle::Chain,
+    macrocycle::{Chain, Macrocycle},
     newtype::string_name,
     prescription::GymMesocycle,
     sequence::{NonEmpty, TooShort},
@@ -172,12 +172,13 @@ pub enum InvalidPlanName {
 
 /// What identifies a plan across re-authorings.
 ///
-/// **Declared, never inferred.** The obvious natural key was the start date, and
-/// it is wrong: correcting a start date would silently fork a new plan rather
-/// than amend the one that exists. The operator names it.
+/// **Its macrocycle's name** (#231): a plan is planned for a macrocycle, so
+/// spring 2027's plan is "spring 2027" and nobody types it. The start date was
+/// never the key: correcting it would silently fork a new plan rather than
+/// amend the one that exists.
 ///
-/// **Free text, deliberately.** It is his own label, so nothing here imposes a
-/// shape on it. The rules that do exist are the ones a label has to satisfy to be
+/// **Free text underneath**, because the plans written before #231 were named
+/// by hand ("2026-autumn"). The rules are the ones a label has to satisfy to be
 /// an identity at all: surrounding whitespace is trimmed rather than rejected,
 /// so `"autumn"` and `" autumn "` cannot become two plans.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -203,6 +204,12 @@ impl TryFrom<String> for PlanName {
 }
 
 string_name!(PlanName, InvalidPlanName);
+
+impl From<&Macrocycle> for PlanName {
+    fn from(macrocycle: &Macrocycle) -> Self {
+        Self(macrocycle.to_string())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a plan numbers its mesocycles from one")]

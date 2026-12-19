@@ -438,3 +438,21 @@ fn the_last_week_of_term_is_followed_by_recovery() {
         Some(Cycling::Recovery)
     );
 }
+
+/// **After autumn 2026 comes spring 2027**, from Monday 4 January, and its
+/// plan is named for it (#231).
+#[test]
+fn spring_2027_follows_autumn_and_names_its_plan() {
+    let holidays = calendar().expect("the calendar builds");
+    let autumn = Macrocycle::on(date(2026, 12, 19), &holidays).expect("a macrocycle");
+
+    let spring = autumn.after(&holidays).expect("the next macrocycle");
+
+    assert_eq!(spring.term(), Term::Spring);
+    assert_eq!(spring.start(), date(2027, 1, 4));
+    assert_eq!(spring.transition(), date(2027, 3, 22));
+    assert_eq!(
+        domain::plan::PlanName::from(&spring).as_str(),
+        "spring 2027"
+    );
+}

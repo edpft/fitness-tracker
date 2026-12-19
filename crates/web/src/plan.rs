@@ -8,7 +8,7 @@
 use application::macrocycle::{Macrocycle, Mesocycle};
 use domain::{
     cycling::CyclingProvenance,
-    macrocycle::MesocycleState,
+    macrocycle::{self, MesocycleState},
     prescription::{GymMesocycle, Progression},
 };
 use jiff::civil::Date;
@@ -16,9 +16,18 @@ use maud::{DOCTYPE, Markup, html};
 
 use crate::page::{self, PAGES, Place};
 
-/// The page, with the macrocycle as planned today or the reason it could not
-/// be read, and where a run collecting what it reads has got to (#809).
-pub fn page(macrocycle: &Result<Option<Macrocycle>, String>) -> Markup {
+/// What Plan shows: the macrocycle it is now in and the one after it, as
+/// planned, and the one to plan next (#231).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub now: Option<Macrocycle>,
+    pub after: Option<Macrocycle>,
+    pub to_plan: Option<macrocycle::Macrocycle>,
+}
+
+/// The page, with the macrocycles as planned today or the reason they could
+/// not be read, and where a run collecting what it reads has got to (#809).
+pub fn page(shown: &Result<Shown, String>) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -26,9 +35,18 @@ pub fn page(macrocycle: &Result<Option<Macrocycle>, String>) -> Markup {
             body hx-boost="true" {
                 main.plan {
                     h1 { (Place::Plan.name()) }
-                    @match macrocycle {
-                        Ok(Some(macrocycle)) => (card(macrocycle)),
-                        Ok(None) => p.sub { "No plan is in force today." },
+                    @match shown {
+                        Ok(shown) => {
+                            @match &shown.now {
+                                Some(macrocycle) => (card(macrocycle)),
+                                None => p.sub { "No plan is in force today." },
+                            }
+                            @if let Some(after) = &shown.after { (card(after)) }
+                            @if let Some(to_plan) = shown.to_plan {
+                                // Loaded, as the inputs are: it is a form page.
+                                p { a.button href=(crate::planning::HERE) hx-boost="false" { "Plan " (to_plan) } }
+                            }
+                        }
                         Err(error) => p.failed { "The plan could not be read: " (error) },
                     }
                     h2.group { "Inputs" }
@@ -122,7 +140,7 @@ pub struct Page;
 
 impl crate::drawn::Drawn for Page {
     const ROUTE: &'static str = Place::Plan.path();
-    type Read = Option<Macrocycle>;
+    type Read = Shown;
 
     fn reads() -> application::graph::Reads {
         configurator::macrocycle::reads()
@@ -146,7 +164,11 @@ impl crate::drawn::Drawn for Page {
     ) -> Result<Self::Read, crate::drawn::Unreadable> {
         let now = configurator::clock::Now::new(zone.clone());
         let planned = configurator::macrocycle::planned(store, zone, &now).await?;
-        Ok(planned.as_ref().map(Macrocycle::from))
+        Ok(Shown {
+            now: planned.now.as_ref().map(Macrocycle::from),
+            after: planned.after.as_ref().map(Macrocycle::from),
+            to_plan: planned.to_plan,
+        })
     }
 
     fn render(&self, read: Result<Self::Read, crate::drawn::Unreadable>) -> Markup {
@@ -165,7 +187,7 @@ mod tests {
     };
     use jiff::civil::date;
 
-    use super::page;
+    use super::{Shown, page};
 
     fn ridden(
         number: u32,
@@ -233,7 +255,12 @@ mod tests {
     /// as planned**, then the inputs (#770, #789).
     #[test]
     fn plan_opens_with_the_macrocycle() {
-        let shown = page(&Ok(Some(autumn()))).into_string();
+        let shown = page(&Ok(Shown {
+            now: Some(autumn()),
+            after: None,
+            to_plan: None,
+        }))
+        .into_string();
 
         assert!(shown.contains("2026-autumn"), "{shown}");
         assert!(
@@ -268,10 +295,63 @@ mod tests {
         }
     }
 
+    /// **The next macrocycle, once planned, is shown after this one**, and
+    /// the one still to plan is offered by name (#231).
+    #[test]
+    fn plan_offers_the_next_macrocycle() {
+        let holidays = domain::schedule::Holidays::from_school(
+            vec![
+                domain::schedule::SchoolHoliday::new(
+                    date(2026, 12, 21),
+                    std::num::NonZeroU8::new(14).expect("days"),
+                ),
+                domain::schedule::SchoolHoliday::new(
+                    date(2027, 3, 22),
+                    std::num::NonZeroU8::new(12).expect("days"),
+                ),
+            ],
+            Some(date(2027, 4, 2)),
+        )
+        .and(domain::schedule::Holidays::from_public(
+            vec![
+                domain::schedule::PublicHoliday::new(
+                    date(2026, 12, 25),
+                    "Christmas Day".to_owned(),
+                )
+                .naming(domain::schedule::SchoolHolidayKind::Christmas),
+                domain::schedule::PublicHoliday::new(date(2027, 3, 26), "Good Friday".to_owned())
+                    .naming(domain::schedule::SchoolHolidayKind::Easter),
+            ],
+            Some(date(2027, 12, 31)),
+        ));
+        let spring =
+            domain::macrocycle::Macrocycle::on(date(2027, 1, 4), &holidays).expect("spring 2027");
+
+        let shown = page(&Ok(Shown {
+            now: Some(autumn()),
+            after: None,
+            to_plan: Some(spring),
+        }))
+        .into_string();
+
+        assert!(
+            shown.contains(r#"href="/plan/next" hx-boost="false">Plan spring 2027</a>"#),
+            "{shown}"
+        );
+        let autumn = shown.find("2026-autumn").expect("this macrocycle");
+        let offer = shown.find("Plan spring 2027").expect("the offer");
+        assert!(autumn < offer, "{shown}");
+    }
+
     /// **No plan in force, and the inputs are still listed.**
     #[test]
     fn no_plan_in_force_still_lists_the_inputs() {
-        let shown = page(&Ok(None)).into_string();
+        let shown = page(&Ok(Shown {
+            now: None,
+            after: None,
+            to_plan: None,
+        }))
+        .into_string();
 
         assert!(shown.contains("No plan is in force today."), "{shown}");
         assert!(shown.contains(r#"<a href="/schedule""#), "{shown}");
