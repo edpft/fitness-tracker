@@ -29,52 +29,27 @@
 //! the half-written intermediate state #73 named, without merging the two
 //! wizards.
 
-use domain::planner::Arrangement as _;
+use domain::planner::Arrangement;
 
 use application::{
-    Authored, DiaryStore, PlanAuthor as _, PlanStore as _, PublishedCycling,
+    Authored, DiaryStore as _, PlanAuthor as _, PlanStore as _, PublishedCycling,
     published::{self, BuildError},
 };
 use configurator::{access::Peloton, store::Store};
 use domain::{
     cycling::{Answer, CyclingMesocycle, CyclingProgramme, CyclingProvenance, ProvidedWeek, Week},
     gym::exercise::RepsExercise,
-    macrocycle::PROGRESSIONS,
+    macrocycle::{Chain, PROGRESSIONS},
     normalised::OperatorZone,
     plan::{Mesocycles, Plan, PlanName},
-    planner::Discipline,
-    prescription::{PrimaryPattern, PublishedSbs, sbs},
-    provider::{ExternalProgramme, MesocycleProvider as _, ProgrammeName, Provider},
+    planner::RidingDaysError,
+    prescription::{PublishedSbs, sbs},
+    provider::MesocycleProvider as _,
+    schedule::Diary,
 };
 use jiff::civil::{Date, Weekday};
 
 use crate::{Failure, exit, wizard};
-
-/// A gym provider this build holds, and what choosing it settles.
-///
-/// **Choosing the programme chooses the pattern.** Stronger By Science publish a
-/// two-day intermediate per pattern — *Squat 2x Int* and a deadlift programme
-/// this build does not hold — so the pattern is not a question of its own here,
-/// and asking it would invite an answer contradicting the programme just chosen.
-/// The operator, 2026-09-07: *"The SBS programme is, in theory, squat pattern
-/// specific, they have a different intermediate 2-day deadlift programme, so, by
-/// choosing it, I'm effectively choosing a squat pattern."*
-struct GymProvider {
-    label: &'static str,
-    provider: &'static str,
-    /// The publisher's own name for it, which is what the layout says. Not
-    /// `sbs-n`: a name below the plan is the publisher's (issue #86).
-    programme: &'static str,
-    pattern: PrimaryPattern,
-}
-
-/// The gym providers this build holds.
-const GYM_PROVIDERS: [GymProvider; 1] = [GymProvider {
-    label: "Stronger By Science, Squat 2x Int",
-    provider: PublishedSbs::PROVIDER,
-    programme: PublishedSbs::Squat2xInt.name(),
-    pattern: PublishedSbs::Squat2xInt.pattern(),
-}];
 
 /// One cycling mesocycle, named, with what it answers.
 struct Offered<'a> {
@@ -96,28 +71,6 @@ fn offered(read: &CyclingProgramme, microcycles: usize, sessions: usize) -> Vec<
         })
         .collect()
 }
-
-/// The pairings a cycling provider offers over three mesocycles.
-#[derive(Clone, Copy)]
-struct Pairing {
-    label: &'static str,
-    /// The two programmes, as the wizard says them.
-    names: &'static str,
-    programmes: [PublishedCycling; 2],
-}
-
-const PAIRINGS: [Pairing; 2] = [
-    Pairing {
-        label: "Boost Your Base, then Build Your Power Zones",
-        names: "Boost Your Base and Build Your Power Zones",
-        programmes: [PublishedCycling::Base, PublishedCycling::Build],
-    },
-    Pairing {
-        label: "Build Your Power Zones, then Peak Your Power Zones",
-        names: "Build Your Power Zones and Peak Your Power Zones",
-        programmes: [PublishedCycling::Build, PublishedCycling::Peak],
-    },
-];
 
 /// Ask what the programme is made of, generate it, and offer to author it.
 ///
@@ -153,20 +106,34 @@ pub async fn generate(
             .parse::<Date>()
             .map_err(|_| format!("{typed:?} is not a date — try 2026-09-14"))
     })?;
-    let labels = GYM_PROVIDERS.map(|one| one.label);
-    let gym = GYM_PROVIDERS
-        .get(choose("Gym provider", &labels)?)
+    // **Choosing the programme chooses the pattern** (operator, 2026-09-07),
+    // so the pattern is not asked.
+    let labels = PublishedSbs::ALL.map(|one| format!("{}, {}", PublishedSbs::PROVIDER, one.name()));
+    let gym = *PublishedSbs::ALL
+        .get(choose(
+            "Gym provider",
+            &labels.each_ref().map(String::as_str),
+        )?)
         .ok_or_else(|| Failure::message("no gym provider chosen", exit::USAGE))?;
-    let lift = wizard::ask_lift(gym.programme, gym.pattern)?;
-    let pairing = PAIRINGS
-        .get(choose("Cycling pairing", &PAIRINGS.map(|one| one.label))?)
-        .copied()
+    let lift = wizard::ask_lift(gym.name(), gym.pattern())?;
+    let chains = Chain::ALL.map(|one| one.to_string());
+    let chain = *Chain::ALL
+        .get(choose(
+            "Cycling pairing",
+            &chains.each_ref().map(String::as_str),
+        )?)
         .ok_or_else(|| Failure::message("no pairing chosen", exit::USAGE))?;
 
     // The days are read before anything is fetched: a schedule that says
     // nothing about the start date makes the whole run pointless, and finding
     // that out after a minute of requests is a minute wasted.
-    let riding_days = cycling_weekdays(&store.diary(), start).await?;
+    // Read once, for both sides of the plan.
+    let diary = store
+        .diary()
+        .diary()
+        .await
+        .map_err(|error| Failure::message(error.to_string(), exit::STORE))?;
+    let riding_days = riding_days(&diary, start)?;
 
     // **The count, not the read count.** How many classes have had their
     // detail read is not what matters here: the refresh reads the classes the
@@ -176,19 +143,18 @@ pub async fn generate(
     let listed = configurator::cycling::listed(store)
         .await
         .map_err(|error| Failure::message(error.to_string(), exit::STORE))?;
-    let programmes = pairing.names;
     if listed == 0 {
         println!(
-            "\nthe class catalogue is empty, so {programmes} are read from Peloton. \
+            "\nthe class catalogue is empty, so {chain} is read from Peloton. \
              Running fitness next fills it"
         );
     } else {
-        println!("\nreading {programmes} from the local catalogue of {listed} classes");
+        println!("\nreading {chain} from the local catalogue of {listed} classes");
     }
 
     let peloton = peloton.as_ref();
     let mut read = Vec::new();
-    for which in pairing.programmes {
+    for which in PublishedCycling::read_by(chain) {
         read.push(fetch(store, peloton, which).await?);
     }
     // **The test week is the first programme's** (#794): it is what runs
@@ -223,6 +189,7 @@ pub async fn generate(
         start,
         gym,
         lift,
+        &diary,
         &riding_days,
         test.as_ref().map(|week| (testing, week)),
         &taken,
@@ -230,40 +197,16 @@ pub async fn generate(
     .await
 }
 
-/// Which weekdays the schedule gives cycling, as of the start date.
-///
-/// **The schedule says which days are cycling's, and the programme says which
-/// session each rides.** That is the same split the gym wizard uses: the diary
-/// offers the discipline's ordinary days, and what runs on them is the
-/// programme's to fix.
-pub async fn cycling_weekdays(
-    diary: &(impl DiaryStore + Sync),
-    start: Date,
-) -> Result<Vec<Weekday>, Failure> {
-    let diary = diary
-        .diary()
-        .await
-        .map_err(|error| Failure::message(error.to_string(), exit::SOURCE))?;
-
-    let Some(days) = diary.ordinarily(start, Discipline::Cycling) else {
-        return Err(Failure::message(
-            format!(
-                "the schedule says nothing about {start}, so there is no way to know \
-                 which days are cycling's. Record the week first: fitness schedule add"
-            ),
+/// Which weekdays the schedule gives cycling, as of the start date, by
+/// [`Arrangement::riding_days`].
+fn riding_days(diary: &Diary, start: Date) -> Result<Vec<Weekday>, Failure> {
+    diary.riding_days(start).map_err(|error| match error {
+        RidingDaysError::Unscheduled { .. } => Failure::message(
+            format!("{error}. Record the week first: fitness schedule add"),
             exit::USAGE,
-        ));
-    };
-    if days.is_empty() {
-        return Err(Failure::message(
-            format!(
-                "the schedule gives cycling no day of the week as of {start}, so \
-                 there is nothing for a plan to run on"
-            ),
-            exit::USAGE,
-        ));
-    }
-    Ok(days)
+        ),
+        RidingDaysError::NoDays { .. } => Failure::message(error.to_string(), exit::USAGE),
+    })
 }
 
 /// Offer a numbered list and take one.
@@ -327,8 +270,9 @@ async fn author(
     store: &Store,
     zone: &OperatorZone,
     start: Date,
-    provider: &GymProvider,
+    gym: PublishedSbs,
     lift: RepsExercise,
+    diary: &Diary,
     riding_days: &[Weekday],
     test: Option<(&CyclingProgramme, &ProvidedWeek)>,
     taken: &[&Offered<'_>],
@@ -362,21 +306,18 @@ async fn author(
     let parameter_store = store.parameters();
     let parameters = wizard::ready(&parameter_store).await?;
 
-    let published = ExternalProgramme::new(
-        Provider::try_from(provider.provider.to_owned()).map_err(|error| Failure::usage(&error))?,
-        ProgrammeName::try_from(provider.programme.to_owned())
-            .map_err(|error| Failure::usage(&error))?,
-    );
+    let published = gym.programme();
     let gym_side = wizard::gym_side(
         store,
         zone,
         &parameters,
         &wizard::GymOutline {
             start,
-            pattern: provider.pattern,
+            pattern: gym.pattern(),
             lift,
             published: &published,
             progressions: PROGRESSIONS,
+            diary,
         },
     )
     .await?;
@@ -500,7 +441,7 @@ fn week_after(date: Date, weeks: usize) -> Result<Date, Failure> {
 
 fn report(
     offered: &[Offered],
-    gym: &GymProvider,
+    gym: PublishedSbs,
     lift: &str,
     start: Date,
     test: Option<String>,
@@ -532,7 +473,7 @@ fn report(
         }
     }
 
-    println!("\n{}, {} — {lift}\n", gym.provider, gym.programme);
+    println!("\n{}, {} — {lift}\n", PublishedSbs::PROVIDER, gym.name());
     println!("  {:>2}  {:<12}{:<32}cycling", "µ", "w/c", "gym");
     // **Each programme's own test week** (#794), and neither row names a
     // microcycle of the block that follows it.
@@ -550,7 +491,7 @@ fn report(
             let date =
                 start.saturating_add(jiff::Span::new().weeks(i64::try_from(ordinal).unwrap_or(0)));
             let within = index + 1;
-            let named = format!("{} {} µ{within}", gym.programme, cycle + 1);
+            let named = format!("{} {} µ{within}", gym.name(), cycle + 1);
             let named = if within == sbs::WEEKS as usize {
                 format!("{named} — 1RM test")
             } else {

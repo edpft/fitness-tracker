@@ -88,6 +88,14 @@ impl TryFrom<String> for ProgrammeName {
 
 string_name!(ProgrammeName, InvalidProgrammeName);
 
+impl ProgrammeName {
+    /// A name this build holds, as a literal. Every caller passes one that
+    /// [`TryFrom`] accepts, which `published_sbs_names_are_valid` in `prescription::sbs` checks.
+    pub(crate) fn held(name: &'static str) -> Self {
+        Self(name.to_owned())
+    }
+}
+
 /// The longest a provider's name may be.
 ///
 /// A terminal line rather than a rule about naming, as [`ProgrammeName`]'s is.
@@ -110,6 +118,13 @@ pub enum InvalidProvider {
 /// operator wants to run.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Provider(String);
+
+impl Provider {
+    /// A publisher this build holds, as a literal; see [`ProgrammeName::held`].
+    pub(crate) fn held(name: &'static str) -> Self {
+        Self(name.to_owned())
+    }
+}
 
 impl TryFrom<String> for Provider {
     type Error = InvalidProvider;

@@ -316,13 +316,11 @@ async fn spine_between(
 /// A day column is `YYYY-MM-DD` and an instant column `YYYY-MM-DDTHH:MM:SSZ`, so
 /// one lexicographic comparison covers both: every instant on a day sorts after
 /// that day's own string and before the next day's.
+///
+/// **No day before the calendar's first**, so a window opening on it — the
+/// whole record, read from [`Date::MIN`] — is widened no further (#249).
 pub(super) fn widened(from: Date, to: Date) -> Result<(String, String), StoreError> {
-    let lower = from
-        .checked_sub(jiff::Span::new().days(1))
-        .map_err(|_| StoreError::Corrupt {
-            detail: "a date before the calendar".to_owned(),
-        })?
-        .to_string();
+    let lower = from.saturating_sub(jiff::Span::new().days(1)).to_string();
     let upper = to
         .checked_add(jiff::Span::new().days(2))
         .map_err(|_| StoreError::Corrupt {
@@ -1930,4 +1928,17 @@ impl application::NotRaw for SqliteCanonicalGymSessionStore {}
 fn positive(seconds: i64) -> Result<PositiveDuration, StoreError> {
     let seconds = u64::try_from(seconds).map_err(|e| corrupt(&e))?;
     PositiveDuration::from_seconds(seconds).map_err(|e| corrupt(&e))
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::{Date, date};
+
+    use super::widened;
+
+    #[test]
+    fn the_whole_record_is_a_window_that_sorts_before_every_day() {
+        let (lower, _) = widened(Date::MIN, date(2026, 12, 15)).expect("a window");
+        assert!(lower.as_str() < "2016-01-01", "{lower}");
+    }
 }

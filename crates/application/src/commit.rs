@@ -562,12 +562,12 @@ where
     /// it, and where nothing does in term, the one in force.
     fn testing(&self, plan: &Plan, after: Option<Cycling>) -> Option<PublishedCycling> {
         after
-            .and_then(programme_of)
+            .and_then(PublishedCycling::of)
             .or_else(|| self.programme_in_force(plan))
             .or_else(|| {
                 plan.chain()
                     .and_then(|chain| chain.mesocycles().first().copied())
-                    .and_then(programme_of)
+                    .and_then(PublishedCycling::of)
             })
     }
 
@@ -688,25 +688,6 @@ where
             return Ok(vec![published::ending_in_a_test(&built, &read)?]);
         }
         Ok(vec![built])
-    }
-}
-
-/// The published programme a cycling mesocycle is taken from, where it is
-/// one: a hold and a recovery mesocycle are given by whoever is in force.
-const fn programme_of(cycling: Cycling) -> Option<PublishedCycling> {
-    match cycling {
-        Cycling::Base1
-        | Cycling::Base2
-        | Cycling::Selection {
-            of: Whole::Base, ..
-        } => Some(PublishedCycling::Base),
-        Cycling::Build => Some(PublishedCycling::Build),
-        Cycling::Peak1
-        | Cycling::Peak2
-        | Cycling::Selection {
-            of: Whole::Peak, ..
-        } => Some(PublishedCycling::Peak),
-        Cycling::Hold { .. } | Cycling::Recovery => None,
     }
 }
 

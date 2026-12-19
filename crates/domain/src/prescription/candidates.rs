@@ -18,7 +18,70 @@
 //! not — the wrists, the core, the holds — these are what he has been doing,
 //! which is the same question answered from the record instead of from him.
 
-use crate::prescription::{PrimaryPattern, SlotId};
+use crate::{
+    gym::exercise::Exercise,
+    planner::Relative,
+    prescription::{ByIntensity, Fill, PrimaryPattern, Section, SlotId},
+};
+
+/// What authoring a block asks of the operator about one slot (#249).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotQuestion {
+    /// Nothing: the block's lifts fill it.
+    Stated(Fill<Exercise>),
+    /// The other session's accessory: `lift` fills the slot on the sessions
+    /// `lift_on`.
+    Accessory { lift: Exercise, lift_on: Relative },
+    /// Which exercise fills it, and where `may_alternate`, whether the other
+    /// session's is a different one.
+    Choice { may_alternate: bool },
+}
+
+impl SlotId {
+    /// What authoring asks about this slot, in a block about `primary`, a lift
+    /// of `pattern`, with `secondary` where the block has one.
+    ///
+    /// **Each lift fills its own slot on its own session** (#973): the primary
+    /// on the heavier, the secondary on the lighter. Authoring refuses a
+    /// programme whose primary does not fill its own slot, so it is stated
+    /// rather than asked, and the operator cannot answer his way into a
+    /// programme that will not author.
+    ///
+    /// **A hold never alternates**: it is the authored duration on every
+    /// session, so there is no distinction to offer.
+    #[must_use]
+    pub fn question(
+        self,
+        pattern: PrimaryPattern,
+        primary: Exercise,
+        secondary: Option<(PrimaryPattern, Exercise)>,
+    ) -> SlotQuestion {
+        let primary_here = self == pattern.slot();
+        match secondary {
+            Some((secondary_pattern, lift)) if self == secondary_pattern.slot() => {
+                if primary_here {
+                    SlotQuestion::Stated(Fill::Alternating(ByIntensity {
+                        lower: lift,
+                        higher: primary,
+                    }))
+                } else {
+                    SlotQuestion::Accessory {
+                        lift,
+                        lift_on: Relative::Lower,
+                    }
+                }
+            }
+            Some(_) if primary_here => SlotQuestion::Accessory {
+                lift: primary,
+                lift_on: Relative::Higher,
+            },
+            _ if primary_here => SlotQuestion::Stated(Fill::Same(primary)),
+            _ => SlotQuestion::Choice {
+                may_alternate: !matches!(self.section(), Section::Mobility),
+            },
+        }
+    }
+}
 
 /// The candidates for the *primary* slot of a pattern, as vocabulary keys.
 ///
@@ -121,8 +184,84 @@ pub const fn for_slot(slot: SlotId) -> &'static [&'static str] {
 
 #[cfg(test)]
 mod tests {
-    use super::for_slot;
-    use crate::{gym::exercise::Exercise, prescription::SlotId};
+    use super::{SlotQuestion, for_slot};
+    use crate::{
+        gym::exercise::{Exercise, RepsExercise},
+        planner::Relative,
+        prescription::{ByIntensity, Fill, PrimaryPattern, SlotId},
+    };
+
+    const SQUAT: Exercise = Exercise::Reps(RepsExercise::BackSquatBarbell);
+    const DEADLIFT: Exercise = Exercise::Reps(RepsExercise::DeadliftBarbell);
+    const FRONT_SQUAT: Exercise = Exercise::Reps(RepsExercise::FrontSquatBarbell);
+
+    #[test]
+    fn the_primary_fills_its_own_slot_and_is_not_asked() {
+        assert_eq!(
+            SlotId::KneeDominant.question(PrimaryPattern::KneeDominant, SQUAT, None),
+            SlotQuestion::Stated(Fill::Same(SQUAT))
+        );
+    }
+
+    #[test]
+    fn every_other_slot_is_asked_and_may_alternate_unless_held() {
+        let asked = |slot: SlotId| slot.question(PrimaryPattern::KneeDominant, SQUAT, None);
+        assert_eq!(
+            asked(SlotId::HipDominant),
+            SlotQuestion::Choice {
+                may_alternate: true
+            }
+        );
+        assert_eq!(
+            asked(SlotId::HamstringStretch),
+            SlotQuestion::Choice {
+                may_alternate: false
+            }
+        );
+    }
+
+    #[test]
+    fn with_a_secondary_each_lift_takes_its_slot_on_its_own_session() {
+        let secondary = Some((PrimaryPattern::HipDominant, DEADLIFT));
+        let asked = |slot: SlotId| slot.question(PrimaryPattern::KneeDominant, SQUAT, secondary);
+        assert_eq!(
+            asked(SlotId::KneeDominant),
+            SlotQuestion::Accessory {
+                lift: SQUAT,
+                lift_on: Relative::Higher
+            },
+            "the primary on the heavier, the lighter's accessory asked"
+        );
+        assert_eq!(
+            asked(SlotId::HipDominant),
+            SlotQuestion::Accessory {
+                lift: DEADLIFT,
+                lift_on: Relative::Lower
+            },
+            "the secondary on the lighter, the heavier's accessory asked"
+        );
+        assert_eq!(
+            asked(SlotId::UpperPush),
+            SlotQuestion::Choice {
+                may_alternate: true
+            }
+        );
+    }
+
+    #[test]
+    fn two_lifts_of_one_pattern_share_its_slot_and_nothing_is_asked() {
+        assert_eq!(
+            SlotId::KneeDominant.question(
+                PrimaryPattern::KneeDominant,
+                SQUAT,
+                Some((PrimaryPattern::KneeDominant, FRONT_SQUAT))
+            ),
+            SlotQuestion::Stated(Fill::Alternating(ByIntensity {
+                lower: FRONT_SQUAT,
+                higher: SQUAT
+            }))
+        );
+    }
 
     /// **Every candidate names a real exercise.**
     ///

@@ -39,6 +39,7 @@ pub mod macrocycle;
 pub mod microcycle;
 pub mod next;
 pub mod normalise;
+pub mod offer;
 pub mod one_rep_max;
 pub mod per_device;
 pub mod ports;

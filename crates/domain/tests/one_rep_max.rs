@@ -6,7 +6,8 @@ use domain::{
     analytical::{
         Estimate, Weighed,
         one_rep_max::{
-            Against, Line, Point, Reading, points as read, read_tests, relative, tested, trend,
+            Against, Line, Point, Reading, heaviest, points as read, read_tests, relative, tested,
+            trend,
         },
     },
     canonical::Occurred,
@@ -462,4 +463,53 @@ fn a_macrocycle_is_read_by_a_line_through_its_tests() {
     assert_eq!(line, None);
     assert_eq!(macrocycle_line(&two, &[]), None, "no plan holds them");
     let _ = Direction::Rising;
+}
+
+#[test]
+fn the_record_stands_at_its_heaviest_session_whether_tested_or_estimated() {
+    // #249: the entry test at 92.5 kg, then 80 kg × 5 @ 1, which reads
+    // 95.6 kg on the RTS chart — what an entry test is offered to aim at.
+    let sessions: Vec<Performance> = [
+        entry_test(),
+        front_squat(date(2026, 10, 9), vec![working(800, 5, Rir::One)]),
+    ]
+    .into_iter()
+    .collect::<Option<_>>()
+    .expect("two sessions");
+    let point = heaviest(
+        &Rts,
+        &sessions,
+        RepsExercise::FrontSquatBarbell,
+        &declared().expect("the test day"),
+    )
+    .expect("a point");
+    assert_eq!(
+        (point.on, point.estimate.one_rep_max, point.reading),
+        (
+            date(2026, 10, 9),
+            Kg::from_grams(95_579),
+            Reading::Estimated
+        )
+    );
+}
+
+#[test]
+fn of_equal_sessions_the_record_stands_at_the_earliest() {
+    let sessions: Vec<Performance> = [
+        front_squat(date(2026, 10, 9), vec![working(800, 5, Rir::One)]),
+        front_squat(date(2026, 10, 16), vec![working(800, 5, Rir::One)]),
+    ]
+    .into_iter()
+    .collect::<Option<_>>()
+    .expect("two sessions");
+    let point = heaviest(&Rts, &sessions, RepsExercise::FrontSquatBarbell, &[]);
+    assert_eq!(point.map(|point| point.on), Some(date(2026, 10, 9)));
+}
+
+#[test]
+fn nothing_performed_stands_nowhere() {
+    assert_eq!(
+        heaviest(&Rts, &[], RepsExercise::FrontSquatBarbell, &[]),
+        None
+    );
 }

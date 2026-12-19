@@ -7,7 +7,7 @@
 
 use crate::{
     prescription::PrimaryPattern,
-    provider::{ExternalProgramme, MesocycleProvider, ProvidedFrom},
+    provider::{ExternalProgramme, MesocycleProvider, ProgrammeName, ProvidedFrom, Provider},
     sequence::NonEmpty,
 };
 
@@ -41,6 +41,15 @@ impl PublishedSbs {
             Self::Dl1xInt => "DL 1x Int",
             Self::Squat1xInt => "Squat 1x Int",
         }
+    }
+
+    /// The programme as a plan records it: SBS's, under this name.
+    #[must_use]
+    pub fn programme(self) -> ExternalProgramme {
+        ExternalProgramme::new(
+            Provider::held(Self::PROVIDER),
+            ProgrammeName::held(self.name()),
+        )
     }
 
     /// The pattern it trains. Choosing the programme chooses the pattern
@@ -164,5 +173,29 @@ impl MesocycleProvider for SbsProgramme {
         let others = self.chart.sessions().checked_sub(1)?;
         (sessions <= self.chart.sessions())
             .then(|| SbsWeek::new(NonEmpty::of(day.clone(), vec![day; others])))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PublishedSbs;
+    use crate::provider::{ProgrammeName, Provider};
+
+    /// `programme` skips validation for its literals, so each one is checked
+    /// against it here.
+    #[test]
+    fn published_sbs_names_are_valid() {
+        for published in PublishedSbs::ALL {
+            let programme = published.programme();
+            assert_eq!(
+                Provider::try_from(PublishedSbs::PROVIDER).ok().as_ref(),
+                Some(programme.provider())
+            );
+            assert_eq!(
+                ProgrammeName::try_from(published.name()).ok().as_ref(),
+                Some(programme.name())
+            );
+            assert_eq!(PublishedSbs::which(&programme), Some(published));
+        }
     }
 }

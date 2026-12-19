@@ -191,6 +191,9 @@ pub enum Chain {
 pub const PROGRESSIONS: usize = 3;
 
 impl Chain {
+    /// Every chain, in the order a planner offers them.
+    pub const ALL: [Self; 2] = [Self::BaseThenBuild, Self::BuildThenPeak];
+
     /// Its mesocycles, in the order they are run.
     pub const fn mesocycles(self) -> [Cycling; PROGRESSIONS] {
         match self {

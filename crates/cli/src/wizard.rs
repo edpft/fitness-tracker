@@ -29,24 +29,26 @@ use std::io::{IsTerminal, Write};
 
 use application::{
     DiaryStore as _, ExerciseHistory, GenerationParameterStore, PlanAuthor as _, PlanStore as _,
-    PlannedWith, ProgressionStore, WorkoutStore, prescribe::Authoring,
+    PlannedWith, ProgressionStore, WorkoutStore,
+    offer::{self, Offer},
+    one_rep_max::Heaviest,
+    prescribe::Authoring,
 };
 use configurator::store::Store;
 use domain::{
-    gym::{
-        Load,
-        exercise::{Exercise, RepsExercise},
-    },
+    analytical::one_rep_max::Point,
+    gym::exercise::{Exercise, RepsExercise},
     measure::{Kg, RepCount},
     normalised::OperatorZone,
     plan::{Mesocycles, Plan, PlanName},
-    planner::{Discipline, Relative, SessionRole, TrainingWeek},
+    planner::{BlockWeekError, Discipline, Relative, SessionRole, TrainingWeek},
     // The periodised block, named for what it holds: the plan a duration
     // divides into.
     prescription::{
         Anchor, AnchorProvenance, Authored, AuthoredSecondary, ByIntensity, Calendar, EntryTest,
-        Fill, GymMesocycle, InvalidBlock, LoadSteps, PrimaryPattern, Scales, Secondary, Section,
-        Skip, SlotFills, SlotId, StaticFill, authored::Shape, block::Block as BlockPlan, rep_max,
+        Fill, GymMesocycle, InvalidBlock, LoadSteps, PrimaryPattern, Scales, Secondary, Skip,
+        SlotFills, SlotId, StaticFill, authored::Shape, block::Block as BlockPlan,
+        candidates::SlotQuestion,
     },
     provider::{ExternalProgramme, ProgrammeName, ProvidedFrom, Provider},
     schedule::Diary,
@@ -108,47 +110,21 @@ fn parse_count(what: &str, typed: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{typed:?} is not a number of {what}"))
 }
 
-/// A slot's candidates, most-performed first.
-///
-/// **The record decides the order and the operator decides the list.** Sorting
-/// by what has been performed puts the answer he usually gives at the top; the
-/// list itself is his, because which exercises belong in a slot is preference
-/// rather than a fact about anybody.
+/// A slot's candidates, most-performed first, from [`offer::offers`].
 async fn offered(
     history: &(impl ExerciseHistory + Sync),
     slot: SlotId,
-) -> Result<Vec<(String, Option<usize>)>, Failure> {
-    let mut offers = Vec::new();
-    for key in domain::prescription::candidates::for_slot(slot) {
-        // **Only repetitions have a count to show.** `ExerciseHistory` answers
-        // for exercises counted in reps, because that is what progression
-        // needs — so a hold has no number here. Printing "never performed"
-        // beside a couch stretch done every session would be worse than
-        // printing nothing, which is what `None` renders as.
-        let performed = match Exercise::named(key) {
-            Some(Exercise::Reps(exercise)) => Some(
-                history
-                    .performances(exercise)
-                    .await
-                    .map_err(|error| Failure::message(error.to_string(), exit::STORE))?
-                    .len(),
-            ),
-            _ => None,
-        };
-        offers.push(((*key).to_owned(), performed));
-    }
-
-    // Stable: equal counts keep the operator's own order, which is the
-    // tie-break he stated in `docs/slot-candidates.md`.
-    offers.sort_by_key(|(_, performed)| std::cmp::Reverse(performed.unwrap_or(0)));
-    Ok(offers)
+) -> Result<Vec<Offer>, Failure> {
+    offer::offers(history, slot)
+        .await
+        .map_err(|error| Failure::message(error.to_string(), exit::STORE))
 }
 
 /// What the operator reads for an offered key: its name where the vocabulary
 /// has it, and the key itself where it does not.
 ///
-/// **The fallback is not a second rendering.** Every key a candidate list
-/// offers names an exercise, and `ask_exercise` refuses one that does not; this
+/// **The fallback is not a second rendering.** Every key a primary's list
+/// offers names an exercise, and [`ask_lift`] refuses one that does not; this
 /// only declines to hide a key behind a blank while the list is printed.
 fn named(key: &str) -> &str {
     Exercise::named(key).map_or(key, |exercise| exercise.name())
@@ -158,7 +134,7 @@ fn named(key: &str) -> &str {
 ///
 /// A number picks from the list; anything else is read as a vocabulary key, so
 /// an exercise nobody thought to offer is one word rather than an impossibility.
-fn ask_exercise(slot: SlotId, offers: &[(String, Option<usize>)]) -> Result<Exercise, Failure> {
+fn ask_exercise(slot: SlotId, offers: &[Offer]) -> Result<Exercise, Failure> {
     ask_exercise_after(slot, &[], offers)
 }
 
@@ -166,50 +142,51 @@ fn ask_exercise(slot: SlotId, offers: &[(String, Option<usize>)]) -> Result<Exer
 fn ask_exercise_after(
     slot: SlotId,
     said: &[String],
-    offers: &[(String, Option<usize>)],
+    offers: &[Offer],
 ) -> Result<Exercise, Failure> {
     println!("\n{slot}");
     for line in said {
         println!("  {line}");
     }
-    for (at, (key, performed)) in offers.iter().enumerate() {
-        let seen = match performed {
+    for (at, offer) in offers.iter().enumerate() {
+        let seen = match offer.performed {
             None => String::new(),
             Some(0) => "never performed".to_owned(),
             Some(1) => "1 session".to_owned(),
             Some(many) => format!("{many} sessions"),
         };
-        println!("  {:>2}. {:<48} {seen}", at + 1, named(key));
+        println!(
+            "  {:>2}. {:<48} {seen}",
+            at.saturating_add(1),
+            offer.exercise.name()
+        );
     }
 
     let question = format!(
         "  which? [{}] ",
-        offers.first().map_or("", |(key, _)| named(key))
+        offers.first().map_or("", |offer| offer.exercise.name())
     );
     ask_until(&question, |typed| {
-        // **The offer is a vocabulary key either way.** A number picks one off
-        // the list and a word is looked up, and both end at the same
-        // `Exercise` — so a key that no longer names an exercise is caught here
-        // rather than several hundred lines later.
-        let key = if typed.is_empty() {
+        // A number picks one off the list, and a word is looked up as a
+        // vocabulary key.
+        if typed.is_empty() {
             offers
                 .first()
-                .map(|(key, _)| key.clone())
-                .ok_or_else(|| "nothing is offered; name an exercise".to_owned())?
+                .map(|offer| offer.exercise)
+                .ok_or_else(|| "nothing is offered; name an exercise".to_owned())
         } else if let Ok(number) = typed.parse::<usize>() {
             offers
                 .get(number.wrapping_sub(1))
-                .map(|(key, _)| key.clone())
-                .ok_or_else(|| format!("there is no {number} on the list"))?
+                .map(|offer| offer.exercise)
+                .ok_or_else(|| format!("there is no {number} on the list"))
         } else {
-            typed.to_owned()
-        };
-        Exercise::named(&key).ok_or_else(|| {
-            format!(
-                "{key:?} is not an exercise — pick a number, or name one from \
-                 the vocabulary"
-            )
-        })
+            Exercise::named(typed).ok_or_else(|| {
+                format!(
+                    "{typed:?} is not an exercise — pick a number, or name one \
+                     from the vocabulary"
+                )
+            })
+        }
     })
 }
 
@@ -287,61 +264,49 @@ async fn ask_single(
     primary: Exercise,
     secondary: Option<(PrimaryPattern, Exercise)>,
 ) -> Result<Fill<Exercise>, Failure> {
-    // **Each lift fills its own slot on its own session** (#973): the primary
-    // on the heavier, the secondary on the lighter. What is left of the two
-    // lower slots is the other session's accessory, which is what is asked.
-    if let Some((secondary_pattern, lift)) = secondary {
-        let primary_here = slot == pattern.slot();
-        let secondary_here = slot == secondary_pattern.slot();
-        if primary_here || secondary_here {
-            let (lower, higher) = match (primary_here, secondary_here) {
-                (true, true) => {
-                    println!("\n{slot}");
-                    println!("  {} — the secondary, on the lighter session", lift.name());
-                    println!("  {} — the primary, on the heavier", primary.name());
-                    (lift, primary)
-                }
-                (true, false) => {
-                    let said = [
-                        format!("{} — the primary, on the heavier session", primary.name()),
-                        "and on the lighter session, the accessory:".to_owned(),
-                    ];
-                    let offers = offered(history, slot).await?;
-                    (ask_exercise_after(slot, &said, &offers)?, primary)
-                }
-                (false, _) => {
-                    let said = [
-                        format!("{} — the secondary, on the lighter session", lift.name()),
-                        "and on the heavier session, the accessory:".to_owned(),
-                    ];
-                    let offers = offered(history, slot).await?;
-                    (lift, ask_exercise_after(slot, &said, &offers)?)
-                }
-            };
-            return Ok(Fill::Alternating(ByIntensity { lower, higher }));
+    let may_alternate = match slot.question(pattern, primary, secondary) {
+        SlotQuestion::Stated(Fill::Same(lift)) => {
+            println!("\n{slot}");
+            println!("  {} — the primary, so it fills its own slot", lift.name());
+            return Ok(Fill::Same(lift));
         }
-    }
-
-    // **The primary pattern's slot is the primary lift.** Authoring refuses a
-    // programme that names one exercise as its primary and fills that slot with
-    // another, and rightly — the ladder and the slot would be climbing different
-    // things. So it is stated rather than asked, and the operator cannot answer
-    // his way into a programme that will not author.
-    if slot == pattern.slot() {
-        println!("\n{slot}");
-        println!(
-            "  {} — the primary, so it fills its own slot",
-            primary.name()
-        );
-        return Ok(Fill::Same(primary));
-    }
+        SlotQuestion::Stated(Fill::Alternating(lifts)) => {
+            println!("\n{slot}");
+            println!(
+                "  {} — the secondary, on the lighter session",
+                lifts.lower.name()
+            );
+            println!("  {} — the primary, on the heavier", lifts.higher.name());
+            return Ok(Fill::Alternating(lifts));
+        }
+        SlotQuestion::Accessory { lift, lift_on } => {
+            let (which, here, other) = match lift_on {
+                Relative::Higher => ("primary", "heavier", "lighter"),
+                Relative::Lower => ("secondary", "lighter", "heavier"),
+            };
+            let said = [
+                format!("{} — the {which}, on the {here} session", lift.name()),
+                format!("and on the {other} session, the accessory:"),
+            ];
+            let offers = offered(history, slot).await?;
+            let accessory = ask_exercise_after(slot, &said, &offers)?;
+            return Ok(Fill::Alternating(match lift_on {
+                Relative::Higher => ByIntensity {
+                    lower: accessory,
+                    higher: lift,
+                },
+                Relative::Lower => ByIntensity {
+                    lower: lift,
+                    higher: accessory,
+                },
+            }));
+        }
+        SlotQuestion::Choice { may_alternate } => may_alternate,
+    };
 
     let offers = offered(history, slot).await?;
     let exercise = ask_exercise(slot, &offers)?;
-
-    // A hold is the authored duration on every session, so there is nothing to
-    // alternate: asking would be offering a distinction that does not exist.
-    if matches!(slot.section(), Section::Mobility) {
+    if !may_alternate {
         return Ok(Fill::Same(exercise));
     }
 
@@ -464,24 +429,12 @@ fn ask_pattern() -> Result<PrimaryPattern, Failure> {
 /// where the ladder gates and where an entry test is taken, so a week with none
 /// is a week no block can advance in.
 fn gym_week(diary: &Diary, start: Date) -> Result<(TrainingWeek, SessionRole), Failure> {
-    let Some(week) = diary.training_week(start, Discipline::Gym) else {
-        return Err(usage(format!(
-            "the schedule gives the gym no day of the week as of {start}, so there \
-             is nothing for a mesocycle to run on. Record the week first: \
-             fitness schedule add"
-        )));
-    };
-
-    let gating = SessionRole::new(Relative::Higher, Relative::Lower);
-    if !week.offers(gating) {
-        return Err(usage(format!(
-            "the gym's week as of {start} is {} — a block gates on the \
-             higher-intensity session and takes its test in one, so it cannot run \
-             in a week that holds none",
-            week.describe()
-        )));
-    }
-
+    let (week, gating) = diary.block_week(start).map_err(|error| match error {
+        BlockWeekError::NoGymDays { .. } => usage(format!(
+            "{error}. Record the week first: fitness schedule add"
+        )),
+        BlockWeekError::NoHigherIntensity { .. } => usage(error),
+    })?;
     println!(
         "\nthe schedule gives the gym {} as of {start}.",
         week.describe()
@@ -631,103 +584,41 @@ fn describe(plan: BlockPlan) {
     println!("  The last realisation week is the exit test.");
 }
 
-/// What the record says the primary is worth, as a one-rep maximum.
-struct Best {
-    /// The set's own load and repetitions, so the operator can see what the
-    /// number was read off rather than being handed a figure.
-    load: Kg,
-    reps: u32,
-    on: Date,
-    /// Converted through the repetition-maximum table, and quantised onto the
-    /// grid the exercise is loaded on.
-    maximum: Kg,
-}
-
-/// What a completed set is worth as a one-rep maximum.
-///
-/// The same published table the block's own percentages run on
-/// ([`rep_max`]), applied in the other direction: a set of `n` at zero in
-/// reserve *is* an `n`-rep maximum, so dividing by its share gives the one-rep
-/// maximum it implies.
-impl Best {
-    /// The set this was read off, as the operator would say it.
-    ///
-    /// **The set, not just the number.** A maximum handed over bare is a figure
-    /// to be trusted or not; the set behind it is something he can recognise.
-    fn describe(&self, lift: &str) -> String {
-        if self.reps == 1 {
-            format!("your best {lift} is {}kg, on {}", self.load, self.on)
-        } else {
-            format!(
-                "your best {lift} is {}kg × {}, on {} — a maximum of {}kg",
-                self.load, self.reps, self.on, self.maximum,
-            )
-        }
-    }
-}
-
-fn as_one_rep_max(load: Kg, reps: RepCount) -> Option<Kg> {
-    let points = i64::from(rep_max(reps)?.as_basis_points());
-    let grams = i64::try_from(load.as_grams())
-        .ok()?
-        .checked_mul(10_000)?
-        .checked_div(points)?;
-    Some(Kg::from_grams(u64::try_from(grams).ok()?))
-}
-
-/// The best one-rep maximum the record implies for a lift.
-///
-/// **Every completed set is a candidate, not just the heaviest.** A triple at 85
-/// implies more than a single at 88, and the block's own percentages already
-/// agree — so the comparison is made in the unit the anchor is stated in rather
-/// than in bare load.
-///
-/// **Warm-ups among them** (issue #127). The record holds six back squat days
-/// whose heaviest completed set is a bridging single tagged warm-up, and a
-/// single at 92.5 is evidence about a maximum whatever the source called it. It
-/// moves no number the record currently implies — the working sets win on every
-/// lift — which is the point: the narrowing was wrong rather than load-bearing.
+/// What the record says `lift` stands at through `to`, read as the 1RM chart
+/// reads it (#249): the RTS chart over every session, a test day as its test.
 ///
 /// `None` where nothing has been performed, which is a real state: an exercise
 /// exists before it is prescribed and is prescribed before it has been done.
-async fn best_of(
-    history: &(impl ExerciseHistory + Sync),
+async fn standing(
+    store: &Store,
+    zone: &OperatorZone,
     lift: RepsExercise,
+    to: Date,
     scale: Option<&LoadSteps>,
-) -> Result<Option<Best>, Failure> {
-    let performances = history
-        .performances(lift)
+) -> Result<Option<Heaviest>, Failure> {
+    configurator::one_rep_max::standing(store, zone)
+        .heaviest(lift, to, scale)
         .await
-        .map_err(|error| Failure::message(error.to_string(), exit::STORE))?;
-
-    let mut best: Option<Best> = None;
-    for (performance, _) in performances {
-        for set in &performance.sets {
-            let Load::Absolute(load) = set.load() else {
-                continue;
-            };
-            let Some(reps) = set.reps() else {
-                continue;
-            };
-            let Some(maximum) = as_one_rep_max(load, reps) else {
-                continue;
-            };
-            let maximum = scale.map_or(maximum, |steps| steps.quantise(maximum));
-            if best
-                .as_ref()
-                .is_none_or(|held| maximum.as_grams() > held.maximum.as_grams())
-            {
-                best = Some(Best {
-                    load,
-                    reps: reps.as_u32(),
-                    on: performance.on(),
-                    maximum,
-                });
-            }
-        }
-    }
-    Ok(best)
+        .map_err(|error| Failure::message(error.to_string(), exit::STORE))
 }
+
+/// The session the record's standing was read off, as the operator would say
+/// it.
+///
+/// **The set, not just the number.** A maximum handed over bare is a figure to
+/// be trusted or not; the set behind it is something he can recognise.
+fn describe_standing(heaviest: &Heaviest, lift: &str) -> String {
+    let Point { on, estimate, .. } = heaviest.point;
+    if estimate.one_rep_max == estimate.load {
+        format!("your best {lift} is {}kg, on {on}", estimate.load)
+    } else {
+        format!(
+            "your best {lift} is {estimate}, on {on} — a maximum of {}kg",
+            heaviest.on_the_grid,
+        )
+    }
+}
+
 /// The anchor, once the load and where it came from are settled.
 ///
 /// **No ceiling is ever asked for here.** `Anchor::failed` is what an entry test
@@ -895,11 +786,11 @@ pub fn ask_lift(template: &str, pattern: PrimaryPattern) -> Result<RepsExercise,
 async fn ask_mesocycle(
     template: &'static str,
     diary: &Diary,
-    history: &(impl ExerciseHistory + Sync),
+    (store, zone): (&Store, &OperatorZone),
     parameters: &Ready,
 ) -> Result<(PlanName, Authored), Failure> {
     match template {
-        "test" => ask_test(diary, history, parameters).await,
+        "test" => ask_test(diary, (store, zone), parameters).await,
         "sbs" => ask_climb(Climbing::Sbs, diary),
         "linear" => ask_climb(Climbing::Linear, diary),
         _ => ask_climb(Climbing::Block, diary),
@@ -911,7 +802,7 @@ async fn ask_mesocycle(
 /// start alone.
 async fn ask_test(
     diary: &Diary,
-    history: &(impl ExerciseHistory + Sync),
+    (store, zone): (&Store, &OperatorZone),
     parameters: &Ready,
 ) -> Result<(PlanName, Authored), Failure> {
     println!("A test: one week, measuring.\n");
@@ -920,7 +811,7 @@ async fn ask_test(
     let primary = lift.name();
 
     let scale = parameters.scales.for_exercise(Exercise::Reps(lift));
-    let best = best_of(history, lift, scale).await?;
+    let best = standing(store, zone, lift, common.start, scale).await?;
 
     println!("\nwhat should the test aim at?");
     // **Deferring is the ordinary case**: a test between two programmes is for
@@ -930,7 +821,7 @@ async fn ask_test(
     // it to measure one.
     let asserted = match best.as_ref() {
         Some(best) => {
-            println!("  {}", best.describe(primary));
+            println!("  {}", describe_standing(best, primary));
             println!("   1. whatever the record says the lift is at by then");
             println!("   2. a number of my own");
             let choice = ask_until("  which? [1] ", |typed| match typed {
@@ -978,15 +869,17 @@ async fn ask_test(
     let secondary = match ask_secondary(common.pattern)? {
         None => None,
         Some((pattern, lift)) => {
-            let best = best_of(
-                history,
+            let best = standing(
+                store,
+                zone,
                 lift,
+                common.start,
                 parameters.scales.for_exercise(Exercise::Reps(lift)),
             )
             .await?;
             println!("\nwhat should the {} test aim at?", lift.name());
             if let Some(best) = best.as_ref() {
-                println!("  {}", best.describe(lift.name()));
+                println!("  {}", describe_standing(best, lift.name()));
             }
             // A lift's first test has nothing behind it to read, so this is
             // asked where the primary's could be deferred.
@@ -1231,7 +1124,7 @@ pub async fn add(store: &Store, zone: &OperatorZone) -> Result<(), Failure> {
         .map_err(|error| Failure::message(error.to_string(), exit::STORE))?;
 
     let template = ask_template()?;
-    let (name, answers) = ask_mesocycle(template, &diary, &history, &parameters).await?;
+    let (name, answers) = ask_mesocycle(template, &diary, (store, zone), &parameters).await?;
 
     println!("\nAnd the slots. A number picks from the list; anything else is read");
     println!("as an exercise, so something you have never done is one word away.");
@@ -1331,6 +1224,8 @@ pub struct GymOutline<'a> {
     pub published: &'a ExternalProgramme,
     /// Progressions after the entry test.
     pub progressions: usize,
+    /// The schedule, read once for the whole plan.
+    pub diary: &'a Diary,
 }
 
 /// The week the plan opens on, measuring the lift the rest of it is about.
@@ -1351,7 +1246,7 @@ pub struct GymOutline<'a> {
 fn ask_entry_test(
     lift: RepsExercise,
     published: &ExternalProgramme,
-    best: Option<&Best>,
+    best: Option<&Heaviest>,
     start: Date,
 ) -> Result<Shape, Failure> {
     println!("\nthe entry test");
@@ -1367,10 +1262,10 @@ fn ask_entry_test(
     // after it — this test's own result included — is read from the record.
     let asserted = match best {
         Some(best) => {
-            println!("  {}", best.describe(lift.name()));
+            println!("  {}", describe_standing(best, lift.name()));
             println!(
                 "   1. what the record stands at{:>13}",
-                format!("{}kg", best.maximum)
+                format!("{}kg", best.on_the_grid)
             );
             println!("   2. a number of my own");
             let choice = ask_until("  which? [1] ", |typed| match typed {
@@ -1379,8 +1274,8 @@ fn ask_entry_test(
                 other => Err(format!("{other:?} is not one of the two")),
             })?;
             if choice == 1 {
-                // Arithmetic over a set taken to failure, dated to that set.
-                anchor(best.maximum, best.on, AnchorProvenance::Estimated)?
+                // The RTS chart over that session, dated to it.
+                anchor(best.on_the_grid, best.point.on, AnchorProvenance::Estimated)?
             } else {
                 anchor(
                     ask_until("  what should it aim at? ", declared_load)?,
@@ -1433,23 +1328,19 @@ pub async fn gym_side(
         lift,
         published,
         progressions,
+        diary,
     } = *outline;
     let history = store.exercise_history();
-    let diary = store
-        .diary()
-        .diary()
-        .await
-        .map_err(|error| Failure::message(error.to_string(), exit::STORE))?;
 
     println!("\nthe gym side: asked once, for the whole plan\n");
-    let (week, _) = gym_week(&diary, start)?;
+    let (week, _) = gym_week(diary, start)?;
 
     println!("\nAnd the slots. A number picks from the list; anything else is read");
     println!("as an exercise, so something you have never done is one word away.");
     let fills = ask_fills(&history, pattern, Exercise::Reps(lift), None).await?;
 
     let scale = parameters.scales.for_exercise(Exercise::Reps(lift));
-    let best = best_of(&history, lift, scale).await?;
+    let best = standing(store, zone, lift, start, scale).await?;
 
     let entry = ask_entry_test(lift, published, best.as_ref(), start)?;
 
@@ -1477,7 +1368,7 @@ pub async fn gym_side(
             shape,
             secondary: None,
         };
-        let skips = interruptions(&diary, &answers);
+        let skips = interruptions(diary, &answers);
         mesocycles.push(
             domain::prescription::authored::mesocycle(
                 answers,

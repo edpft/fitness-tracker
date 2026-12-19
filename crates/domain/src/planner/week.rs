@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use jiff::civil::{Date, Weekday};
 
 use super::{
-    SessionRole,
+    Relative, SessionRole,
     arrange::{self, Limits},
 };
 use crate::schedule::{
@@ -223,6 +223,81 @@ pub trait Arrangement {
     fn first_ordinary_after(&self, date: Date) -> Option<ScheduledSlot>;
     fn slots_of(&self, date: Date) -> Vec<ScheduledSlot>;
     fn first_after(&self, date: Date) -> Option<ScheduledSlot>;
+
+    /// The gym's week for a block opening on `start`, and the role it gates
+    /// on (#249).
+    ///
+    /// **A block gates on the higher-intensity session** and takes its test
+    /// in one, so it cannot run in a week that holds none.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockWeekError`] if the gym has no day as of `start`, or none of
+    /// higher intensity.
+    fn block_week(&self, start: Date) -> Result<(TrainingWeek, SessionRole), BlockWeekError> {
+        let week = self
+            .training_week(start, Discipline::Gym)
+            .ok_or(BlockWeekError::NoGymDays { start })?;
+        let gating = SessionRole::new(Relative::Higher, Relative::Lower);
+        if week.offers(gating) {
+            Ok((week, gating))
+        } else {
+            Err(BlockWeekError::NoHigherIntensity {
+                start,
+                week: week.describe(),
+            })
+        }
+    }
+
+    /// The weekdays cycling rides as of `start` (#249).
+    ///
+    /// **The schedule says which days are cycling's, and the programme says
+    /// which session each rides.**
+    ///
+    /// # Errors
+    ///
+    /// [`RidingDaysError`] if the schedule says nothing about `start`, or
+    /// gives cycling no day.
+    fn riding_days(&self, start: Date) -> Result<Vec<Weekday>, RidingDaysError> {
+        let days = self
+            .ordinarily(start, Discipline::Cycling)
+            .ok_or(RidingDaysError::Unscheduled { start })?;
+        if days.is_empty() {
+            Err(RidingDaysError::NoDays { start })
+        } else {
+            Ok(days)
+        }
+    }
+}
+
+/// Why a block cannot open on a date: the gym's week has nothing to run it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BlockWeekError {
+    #[error(
+        "the schedule gives the gym no day of the week as of {start}, so there is nothing \
+         for a mesocycle to run on"
+    )]
+    NoGymDays { start: Date },
+    #[error(
+        "the gym's week as of {start} is {week} — a block gates on the higher-intensity \
+         session and takes its test in one, so it cannot run in a week that holds none"
+    )]
+    NoHigherIntensity { start: Date, week: String },
+}
+
+/// Why cycling has no days to ride as of a date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RidingDaysError {
+    #[error(
+        "the schedule says nothing about {start}, so there is no way to know which days \
+         are cycling's"
+    )]
+    Unscheduled { start: Date },
+    #[error(
+        "the schedule gives cycling no day of the week as of {start}, so there is nothing \
+         for a plan to run on"
+    )]
+    NoDays { start: Date },
 }
 
 impl Arrangement for Diary {
