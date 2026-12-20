@@ -10,7 +10,10 @@ use application::{
     commit::{CommitError, CommitPorts, Committing},
     next::Scope,
 };
-use domain::{macrocycle::PlannedMacrocycle, normalised::OperatorZone};
+use domain::{
+    macrocycle::{Macrocycle, PlannedMacrocycle},
+    normalised::OperatorZone,
+};
 use infrastructure::{
     SqliteCanonicalCyclingSessionStore, SqliteGenerationParameterStore, SqlitePlanStore,
     peloton::{PelotonHoldingRides, PelotonProgrammes, catalogue::ClassCatalogue},
@@ -70,8 +73,21 @@ pub fn collects() -> Scope {
     crate::graph::scope(&reads())
 }
 
-/// The macrocycle it is now in, as planned: `None` where the calendar does
-/// not reach it or no plan following a chain is in force.
+/// What Plan shows: the macrocycle it is now in and the one after it, each as
+/// planned, and the one to plan next (#231).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    /// `None` where the calendar does not reach it or no plan following a
+    /// chain is in force.
+    pub now: Option<PlannedMacrocycle>,
+    /// `None` where it has not been planned yet.
+    pub after: Option<PlannedMacrocycle>,
+    /// [`application::commit::to_plan`].
+    pub to_plan: Option<Macrocycle>,
+}
+
+/// The macrocycle it is now in and the one after it, as planned, and which
+/// one is to be planned next.
 ///
 /// **Read from the store alone.** The planned mesocycles are built from the
 /// Peloton classes already stored, as committing builds them without a login,
@@ -88,19 +104,10 @@ pub async fn planned(
     store: &Store,
     zone: &OperatorZone,
     now: &Now,
-) -> Result<Option<PlannedMacrocycle>, PlannedFailure> {
+) -> Result<Planned, PlannedFailure> {
     let classes = store.peloton_classes();
     let catalogue = ClassCatalogue::over(&classes, None);
-    let committer: Committer<'_> = Committing::new(
-        CommitPorts {
-            plans: store.adapter_with(SqlitePlanStore::new, zone.clone()),
-            parameters: store.adapter(SqliteGenerationParameterStore::new),
-            holding: Spanned::new(PelotonHoldingRides::new(catalogue)),
-            ridden: store.adapter(SqliteCanonicalCyclingSessionStore::new),
-            published: store.kept(PelotonProgrammes::new(catalogue)),
-        },
-        zone.clone(),
-    );
+    let committer = committer(store, zone, catalogue);
     let walk = Walk::over(store, zone).await?;
     async {
         let walked = walk
@@ -116,15 +123,17 @@ pub async fn planned(
                 .await
                 .map_err(CommitError::from)?,
         };
-        committer
-            .planned_among(
-                now.day_part(),
-                &holidays,
-                &walked.standing,
-                &walked.diary,
-                walked.plans.now(),
-            )
-            .await
+        let day = now.day_part();
+        let plans = walked.plans.now();
+        Ok::<_, CommitError>(Planned {
+            now: committer
+                .planned_among(day, &holidays, &walked.standing, &walked.diary, plans)
+                .await?,
+            after: committer
+                .planned_after(day, &holidays, &walked.standing, &walked.diary, plans)
+                .await?,
+            to_plan: application::commit::to_plan(day.date, &holidays, plans),
+        })
     }
     .instrument(crate::telemetry::reading("macrocycle"))
     .await
@@ -146,16 +155,7 @@ pub(crate) async fn stood(
 ) -> Result<PlanStanding, NextFailure> {
     let classes = store.peloton_classes();
     let catalogue = ClassCatalogue::over(&classes, None);
-    let committer: Committer<'_> = Committing::new(
-        CommitPorts {
-            plans: store.adapter_with(SqlitePlanStore::new, zone.clone()),
-            parameters: store.adapter(SqliteGenerationParameterStore::new),
-            holding: Spanned::new(PelotonHoldingRides::new(catalogue)),
-            ridden: store.adapter(SqliteCanonicalCyclingSessionStore::new),
-            published: store.kept(PelotonProgrammes::new(catalogue)),
-        },
-        zone.clone(),
-    );
+    let committer = committer(store, zone, catalogue);
     let holidays = match walked.plans.holidays() {
         Some(holidays) => Ok(holidays.clone()),
         None => holidays::calendars(store).holidays().await,
@@ -169,4 +169,23 @@ pub(crate) async fn stood(
         &walked.diary,
     )
     .await?)
+}
+
+/// The committer over `store`, building cycling mesocycles from the classes
+/// in `catalogue`.
+pub(crate) fn committer<'a>(
+    store: &Store,
+    zone: &OperatorZone,
+    catalogue: ClassCatalogue<'a>,
+) -> Committer<'a> {
+    Committing::new(
+        CommitPorts {
+            plans: store.adapter_with(SqlitePlanStore::new, zone.clone()),
+            parameters: store.adapter(SqliteGenerationParameterStore::new),
+            holding: Spanned::new(PelotonHoldingRides::new(catalogue)),
+            ridden: store.adapter(SqliteCanonicalCyclingSessionStore::new),
+            published: store.kept(PelotonProgrammes::new(catalogue)),
+        },
+        zone.clone(),
+    )
 }

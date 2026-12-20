@@ -58,6 +58,11 @@ impl Place {
                     .map(|_| Self::History)
             })
             .or_else(|| {
+                here.strip_prefix(Self::Plan.path())
+                    .filter(|rest| rest.starts_with('/'))
+                    .map(|_| Self::Plan)
+            })
+            .or_else(|| {
                 PAGES
                     .iter()
                     .find(|page| page.path == here)
@@ -413,7 +418,12 @@ mod tests {
     /// tile (`progress::tests`).
     #[test]
     fn every_plan_page_is_listed_by_plan() {
-        let listed = crate::plan::page(&Ok(None)).into_string();
+        let listed = crate::plan::page(&Ok(crate::plan::Shown {
+            now: None,
+            after: None,
+            to_plan: None,
+        }))
+        .into_string();
         let reported = crate::reporting::page().into_string();
 
         for page in &PAGES {

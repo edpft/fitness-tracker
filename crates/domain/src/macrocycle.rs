@@ -145,6 +145,12 @@ impl Macrocycle {
         *self.holiday.weeks().end()
     }
 
+    /// The macrocycle after this one: the term that starts when its holiday
+    /// ends. `None` past the calendar's reach.
+    pub fn after(&self, holidays: &Holidays) -> Option<Self> {
+        Self::on(self.last().tomorrow().ok()?, holidays)
+    }
+
     /// Which phase a date falls in, given the mesocycle running on it.
     ///
     /// **Competitive only for a mesocycle that ends on the last day of term.**

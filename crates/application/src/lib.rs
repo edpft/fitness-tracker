@@ -42,6 +42,7 @@ pub mod normalise;
 pub mod offer;
 pub mod one_rep_max;
 pub mod per_device;
+pub mod planning;
 pub mod ports;
 pub mod prescribe;
 pub mod published;

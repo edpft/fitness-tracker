@@ -17,14 +17,16 @@ use std::collections::BTreeSet;
 
 use domain::{
     cycling::{CyclingMesocycle, CyclingProvenance, RideVenue},
-    macrocycle::{Concurrent, Cycling, Gym, Macrocycle, PlannedMacrocycle, Whole},
+    gym::exercise::{Exercise, RepsExercise},
+    macrocycle::{Chain, Concurrent, Cycling, Gym, Macrocycle, PlannedMacrocycle, Whole},
     normalised::OperatorZone,
-    plan::{Plan, Span},
+    plan::{Mesocycles, Plan, PlanName, Span},
     planner,
-    planner::Discipline,
+    planner::{BlockWeekError, Discipline},
     prescription::{
-        GymMesocycle, Progression, SbsProgramme,
-        authored::{Authored, Shape},
+        Anchor, GymMesocycle, Progression, PublishedSbs, SbsProgramme, SlotFills,
+        authored::{Authored, AuthoredSecondary, Shape},
+        linear::PrimaryPattern,
         schedule::Skip,
     },
     provider::{ExternalProgramme, MesocycleProvider as _, ProvidedFrom},
@@ -75,6 +77,9 @@ pub enum CommitError {
     /// What the macrocycle chose is not a mesocycle the domain accepts.
     #[error("{detail}")]
     Unbuildable { detail: String },
+    /// The gym's week cannot open a macrocycle with its test (#231).
+    #[error(transparent)]
+    Week(#[from] BlockWeekError),
 }
 
 fn unbuildable(error: &impl std::fmt::Display) -> CommitError {
@@ -99,6 +104,31 @@ pub struct Due {
     after: Option<Cycling>,
     /// Every plan in force, which the cycle of classes is replayed from.
     plans: Vec<Plan>,
+}
+
+/// What the operator states when a macrocycle is planned (#231).
+///
+/// **Nothing the macrocycle already says**: no name, since the plan is named
+/// for its macrocycle, and no date, since the macrocycle opens on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub macrocycle: Macrocycle,
+    /// The cycling chain it follows to the end of term.
+    pub chain: Chain,
+    /// The gym programme, which sets the primary's pattern.
+    pub programme: PublishedSbs,
+    pub lift: RepsExercise,
+    /// What the entry test aims the primary at.
+    pub asserted: Anchor,
+    /// The lift the lighter session runs, with its own programme (#973).
+    pub secondary: Option<AuthoredSecondary>,
+    pub fills: SlotFills,
+}
+
+impl Opening {
+    pub const fn pattern(&self) -> PrimaryPattern {
+        self.programme.pattern()
+    }
 }
 
 /// `plan` with `gym` and `cycling` after what it holds.
@@ -295,15 +325,53 @@ where
         let Some(macrocycle) = Macrocycle::on(now.date, holidays) else {
             return Ok(None);
         };
+        let monday = standing
+            .commencing
+            .unwrap_or_else(|| planner::commencing(now.date));
+        self.planned_in(macrocycle, monday, diary, plans).await
+    }
+
+    /// The macrocycle after the one `now` falls in, as [`Self::planned`]
+    /// plans it (#231): `None` where it has no plan following a chain yet.
+    ///
+    /// # Errors
+    ///
+    /// [`CommitError`] if a mesocycle the macrocycle would choose will not
+    /// build.
+    pub async fn planned_after(
+        &self,
+        now: DayPart,
+        holidays: &Holidays,
+        standing: &Standing,
+        diary: &Diary,
+        plans: &[Plan],
+    ) -> Result<Option<PlannedMacrocycle>, CommitError> {
+        let Some(macrocycle) =
+            Macrocycle::on(now.date, holidays).and_then(|current| current.after(holidays))
+        else {
+            return Ok(None);
+        };
+        let monday = standing
+            .commencing
+            .unwrap_or_else(|| planner::commencing(now.date));
+        self.planned_in(macrocycle, monday, diary, plans).await
+    }
+
+    /// `macrocycle` as planned among `plans`, while the microcycle commencing
+    /// on `monday` is current.
+    async fn planned_in(
+        &self,
+        macrocycle: Macrocycle,
+        monday: Date,
+        diary: &Diary,
+        plans: &[Plan],
+    ) -> Result<Option<PlannedMacrocycle>, CommitError> {
         let Some(mut plan) = in_force(plans, &macrocycle) else {
             return Ok(None);
         };
         let Some(chain) = plan.chain() else {
             return Ok(None);
         };
-        let monday = standing
-            .commencing
-            .unwrap_or_else(|| planner::commencing(now.date));
         let mut start = plan.span().end().max(monday);
         let mut previous = plan
             .cycling()
@@ -320,6 +388,90 @@ where
             start = weeks_after(start, concurrent.weeks())?;
         }
         Ok(Some(PlannedMacrocycle::new(macrocycle, plan, monday)))
+    }
+
+    /// The plan for a macrocycle, as it is planned (#231): its first
+    /// mesocycle, a test week in both disciplines, and the chain it follows.
+    /// What comes after the test week is projected and committed as for every
+    /// plan, so it is not written here.
+    ///
+    /// **The test week is the one a hold with nothing held is**, so the gym's
+    /// is its programme's own test of the primary (and the secondary, where
+    /// there is one), and cycling's the test week of the programme that runs
+    /// after it (#794).
+    ///
+    /// # Errors
+    ///
+    /// [`CommitError`] if the schedule gives the gym no week to test in or
+    /// cycling no day, linear progression has never been stored, a published
+    /// programme cannot be read, or what the answers make will not build.
+    pub async fn opening(
+        &self,
+        opening: &Opening,
+        diary: &Diary,
+        authored_at: jiff::Timestamp,
+    ) -> Result<Plan, CommitError> {
+        let macrocycle = opening.macrocycle;
+        let start = macrocycle.start();
+        let concurrent = Concurrent::hold(0);
+        let after = macrocycle.following(opening.chain, concurrent, start);
+
+        let (week, _) = diary.block_week(start)?;
+        let programme = opening.programme.programme();
+        let (gym_start, test) = gym_shapes(concurrent.gym(), start, programme.clone(), None)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| unbuildable(&"a test week is one week"))?;
+        let test = match test {
+            Shape::Test {
+                reps, programme, ..
+            } => Shape::Test {
+                reps,
+                programme,
+                asserted: Some(opening.asserted),
+            },
+            other => other,
+        };
+        let gym = self
+            .gym_week(
+                authored_at,
+                diary,
+                Authored {
+                    start: gym_start,
+                    pattern: opening.pattern(),
+                    primary_exercise: Exercise::Reps(opening.lift),
+                    week,
+                    shape: test,
+                    secondary: opening.secondary.clone(),
+                },
+                opening.fills.clone(),
+            )
+            .await?;
+
+        let riding_days = cycling_weekdays(diary, start)?;
+        let which = after
+            .and_then(PublishedCycling::of)
+            .or_else(|| {
+                opening
+                    .chain
+                    .mesocycles()
+                    .first()
+                    .copied()
+                    .and_then(PublishedCycling::of)
+            })
+            .ok_or_else(|| CommitError::NothingToCarryOn {
+                detail: "nothing says which programme gives the entry test".to_owned(),
+            })?;
+        let cycling = self.test_week(which, start, &riding_days).await?;
+
+        Plan::new(
+            PlanName::from(&macrocycle),
+            authored_at,
+            Some(Mesocycles::new(vec![gym]).map_err(|error| unbuildable(&error))?),
+            Some(Mesocycles::new(vec![cycling]).map_err(|error| unbuildable(&error))?),
+        )
+        .map(|plan| plan.following(opening.chain))
+        .map_err(|error| unbuildable(&error))
     }
 
     /// Both halves of a concurrent mesocycle starting on `start`, built after
@@ -449,17 +601,6 @@ where
             detail: "the last gym mesocycle names no published programme to carry on with"
                 .to_owned(),
         })?;
-        // The plan's own version, because what is committed is part of the plan
-        // and was planned with it (#192); the scales are the start's (#450).
-        let planned_at = plan.authored_at();
-        let (_, linear) = self
-            .ports
-            .parameters
-            .linear_at(planned_at)
-            .await?
-            .ok_or(CommitError::NotDesigned { planned_at })?;
-        let scales = self.ports.parameters.scales_on(start).await?;
-
         let shapes = gym_shapes(gym, start, programme, positions)?;
 
         let mut built = Vec::with_capacity(shapes.len());
@@ -471,10 +612,13 @@ where
                     at,
                 })?;
             // **The secondary lift is carried as the primary is** (#973), to
-            // the two shapes that run one: a test week tests it, and a cycle
-            // takes it through its own programme.
-            let shape_takes_secondary =
-                matches!(shape, Shape::Test { .. } | Shape::Provided { .. });
+            // the shapes that run one: a test week tests it, a cycle takes it
+            // through its own programme, and a recovery rests it on its own
+            // programme's easiest day.
+            let shape_takes_secondary = matches!(
+                shape,
+                Shape::Test { .. } | Shape::Provided { .. } | Shape::Recovery { .. }
+            );
             let answers = Authored {
                 start: at,
                 pattern: before.primary(),
@@ -490,26 +634,50 @@ where
                         asserted: None,
                     }),
             };
-            let skips: Vec<Skip> = answers.window().map_or_else(Vec::new, |(from, until)| {
-                diary
-                    .unavailable(from, until, Discipline::Gym)
-                    .into_iter()
-                    .map(Skip::day)
-                    .collect()
-            });
             built.push(
-                domain::prescription::authored::mesocycle(
-                    answers,
-                    before.fills().clone(),
-                    &skips,
-                    self.zone.as_time_zone(),
-                    &linear,
-                    &scales,
-                )
-                .map_err(|error| unbuildable(&error))?,
+                self.gym_week(plan.authored_at(), diary, answers, before.fills().clone())
+                    .await?,
             );
         }
         Ok(built)
+    }
+
+    /// One gym mesocycle built from `answers`, losing the days the diary
+    /// takes out of its window.
+    ///
+    /// **Linear progression as it stood when the plan was made**, because what
+    /// is committed is part of the plan and was planned with it (#192); the
+    /// scales are the start's (#450).
+    async fn gym_week(
+        &self,
+        planned_at: jiff::Timestamp,
+        diary: &Diary,
+        answers: Authored,
+        fills: SlotFills,
+    ) -> Result<GymMesocycle, CommitError> {
+        let (_, linear) = self
+            .ports
+            .parameters
+            .linear_at(planned_at)
+            .await?
+            .ok_or(CommitError::NotDesigned { planned_at })?;
+        let scales = self.ports.parameters.scales_on(answers.start).await?;
+        let skips: Vec<Skip> = answers.window().map_or_else(Vec::new, |(from, until)| {
+            diary
+                .unavailable(from, until, Discipline::Gym)
+                .into_iter()
+                .map(Skip::day)
+                .collect()
+        });
+        domain::prescription::authored::mesocycle(
+            answers,
+            fills,
+            &skips,
+            self.zone.as_time_zone(),
+            &linear,
+            &scales,
+        )
+        .map_err(|error| unbuildable(&error))
     }
 
     /// The cycling half of a recovery mesocycle (#336): the recovery week of
@@ -600,20 +768,33 @@ where
             .ok_or_else(|| CommitError::NothingToCarryOn {
                 detail: "nothing says which programme gives this hold its test week".to_owned(),
             })?;
+        built.push(
+            self.test_week(which, weeks_after(start, holding)?, riding_days)
+                .await?,
+        );
+        Ok(built)
+    }
+
+    /// The test week `which` provides, from `at`.
+    async fn test_week(
+        &self,
+        which: PublishedCycling,
+        at: Date,
+        riding_days: &[Weekday],
+    ) -> Result<CyclingMesocycle, CommitError> {
         let testing = self.ports.published.read(which).await?;
         let week = testing.test_week(SESSIONS).ok_or_else(|| {
             CommitError::Source(SourceError::Malformed {
                 detail: format!("{} provides no test week", testing.from.name()),
             })
         })?;
-        built.push(published::provided_week(
+        Ok(published::provided_week(
             CyclingProvenance::Test(testing.from),
-            weeks_after(start, holding)?,
+            at,
             &week,
             1,
             riding_days,
-        )?);
-        Ok(built)
+        )?)
     }
 
     /// The cycling half: a published mesocycle, a hold's holding weeks and the
@@ -691,6 +872,21 @@ where
     }
 }
 
+/// The macrocycle to plan next (#231): the one `today` falls in, if it opens
+/// this week and has no plan, otherwise the one after it, if that has none.
+///
+/// **Never one already under way**, because its opening test week would be
+/// behind it: a macrocycle is planned before its first Monday, or on it.
+#[must_use]
+pub fn to_plan(today: Date, holidays: &Holidays, plans: &[Plan]) -> Option<Macrocycle> {
+    let current = Macrocycle::on(today, holidays)?;
+    let monday = planner::commencing(today);
+    [Some(current), current.after(holidays)]
+        .into_iter()
+        .flatten()
+        .find(|macrocycle| macrocycle.start() >= monday && in_force(plans, macrocycle).is_none())
+}
+
 /// The plan this macrocycle is following: the latest to start inside it.
 fn in_force(plans: &[Plan], macrocycle: &Macrocycle) -> Option<Plan> {
     plans
@@ -761,6 +957,9 @@ fn gym_shapes(
 ) -> Result<Vec<(Date, Shape)>, CommitError> {
     let sbs = Gym::Sbs.weeks();
     let provider = SbsProgramme::of(programme.clone()).map_err(|error| unbuildable(&error))?;
+    // **The programme's own sessions, not the week's** (#231): a one-day
+    // programme runs one, and a secondary's programme runs the other.
+    let sessions = provider.chart().sessions();
     let gives =
         |what: &str| unbuildable(&format!("{} gives no {what}", provider.programme().name()));
     Ok(match gym {
@@ -769,7 +968,7 @@ fn gym_shapes(
                 None => {
                     let weeks = usize::try_from(sbs).map_err(|error| unbuildable(&error))?;
                     provider
-                        .mesocycles(weeks, SESSIONS)
+                        .mesocycles(weeks, sessions)
                         .into_iter()
                         .next()
                         .ok_or_else(|| gives("mesocycle of four weeks"))?
@@ -789,7 +988,7 @@ fn gym_shapes(
         }
         Gym::Hold { holding } => {
             provider
-                .test_week(SESSIONS)
+                .test_week(sessions)
                 .ok_or_else(|| gives("test week"))?;
             let test = Shape::Test {
                 reps: domain::measure::RepCount::new(1).map_err(|error| unbuildable(&error))?,
@@ -812,7 +1011,7 @@ fn gym_shapes(
         }
         Gym::Recovery => {
             provider
-                .recovery_week(SESSIONS)
+                .recovery_week(sessions)
                 .ok_or_else(|| gives("recovery week"))?;
             vec![(
                 start,
@@ -847,13 +1046,10 @@ fn published_from(mesocycle: &GymMesocycle) -> Option<ExternalProgramme> {
 /// [`CommitError::NoDay`] where the schedule says nothing about the date, or
 /// gives cycling no day.
 pub fn cycling_weekdays(diary: &Diary, start: Date) -> Result<Vec<Weekday>, CommitError> {
-    diary
-        .ordinarily(start, Discipline::Cycling)
-        .filter(|days| !days.is_empty())
-        .ok_or(CommitError::NoDay {
-            discipline: Discipline::Cycling,
-            at: start,
-        })
+    diary.riding_days(start).map_err(|_| CommitError::NoDay {
+        discipline: Discipline::Cycling,
+        at: start,
+    })
 }
 
 /// The Monday `weeks` after this one.

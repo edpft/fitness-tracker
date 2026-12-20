@@ -30,6 +30,7 @@ mod input;
 mod one_rep_max;
 mod page;
 mod plan;
+mod planning;
 mod progress;
 mod progression;
 mod pulse_wave_velocity;
@@ -234,6 +235,7 @@ fn pages() -> Pages {
         )
         .file(body::REPLACED[0], get(to_body))
         .file(body::REPLACED[1], get(to_body))
+        .form(planning::HERE, get(planning_page).post(planning_post))
         .form("/equipment", get(equipment_page).post(equipment_post))
         .form(schedule::HERE, get(schedule_page).post(schedule_post))
         .form(workout::HERE, get(workout_page).post(workout_post))
@@ -287,6 +289,93 @@ async fn to_body(RawQuery(query): RawQuery) -> Redirect {
         || body::PATH.to_owned(),
         |query| format!("{}?{query}", body::PATH),
     ))
+}
+
+/// Planning the next macrocycle (#231): the first step until it is answered,
+/// then the second.
+async fn planning_shown(
+    runs: &Runs,
+    fields: &planning::Fields<'_>,
+    refused: Option<&input::Refusal>,
+) -> Markup {
+    let setting = runs.setting();
+    let today = configurator::equipment::today(&setting.zone);
+    let macrocycle =
+        match configurator::planning::to_plan(&setting.store, &setting.zone, today).await {
+            Ok(Some(macrocycle)) => macrocycle,
+            Ok(None) => return planning::nothing(),
+            Err(error) => return input::unreadable(planning::HERE, "Plan", &error.to_string()),
+        };
+    if !fields.stated() {
+        return planning::first(&macrocycle, fields, refused);
+    }
+    let stated = match planning::stated(fields, macrocycle) {
+        Ok(stated) => stated,
+        Err(refusal) => return planning::first(&macrocycle, fields, Some(&refusal)),
+    };
+    match configurator::planning::asked(&setting.store, &setting.zone, &stated).await {
+        Ok(asked) => planning::second(&stated, &asked, fields, refused),
+        Err(error) => input::unreadable(planning::HERE, "Plan", &error.to_string()),
+    }
+}
+
+async fn planning_page(
+    State(runs): State<Arc<Runs>>,
+    Query(query): Query<Vec<(String, String)>>,
+) -> Markup {
+    planning_shown(&runs, &planning::Fields(&query), None).await
+}
+
+/// Plan the macrocycle, then show Plan; or the form again, as posted, with
+/// why it was refused.
+async fn planning_post(
+    State(runs): State<Arc<Runs>>,
+    Form(form): Form<Vec<(String, String)>>,
+) -> Response {
+    let fields = planning::Fields(&form);
+    let refusal = planned(&runs, &fields).await;
+    match refusal {
+        None => Redirect::to(page::Place::Plan.path()).into_response(),
+        Some(refusal) => planning_shown(&runs, &fields, Some(&refusal))
+            .await
+            .into_response(),
+    }
+}
+
+/// Plan what a post asks, or why it was refused.
+async fn planned(runs: &Runs, fields: &planning::Fields<'_>) -> Option<input::Refusal> {
+    let setting = runs.setting();
+    let today = configurator::equipment::today(&setting.zone);
+    let whole = |error: &dyn std::fmt::Display| Some(input::Refusal::whole(error.to_string()));
+    let macrocycle =
+        match configurator::planning::to_plan(&setting.store, &setting.zone, today).await {
+            Ok(Some(macrocycle)) => macrocycle,
+            Ok(None) => return whole(&configurator::planning::PlanningFailure::Nothing),
+            Err(error) => return whole(&error),
+        };
+    let stated = match planning::stated(fields, macrocycle) {
+        Ok(stated) => stated,
+        Err(refusal) => return Some(refusal),
+    };
+    let targets = planning::target(fields, "target").and_then(|primary| {
+        planning::target(fields, "secondary-target").map(|secondary| (primary, secondary))
+    });
+    let (primary, secondary) = match targets {
+        Ok(targets) => targets,
+        Err(refusal) => return Some(refusal),
+    };
+    configurator::planning::plan(
+        &setting.store,
+        &setting.zone,
+        today,
+        &stated,
+        |slot| planning::answer(fields, slot),
+        primary,
+        secondary,
+    )
+    .await
+    .err()
+    .and_then(|error| whole(&error))
 }
 
 async fn equipment_page(State(runs): State<Arc<Runs>>) -> Markup {

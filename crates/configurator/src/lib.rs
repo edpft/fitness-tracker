@@ -31,6 +31,7 @@ pub mod macrocycle;
 pub mod next;
 pub mod one_rep_max;
 pub mod paths;
+pub mod planning;
 pub mod prescribing;
 pub mod rescheduling;
 pub mod rides;

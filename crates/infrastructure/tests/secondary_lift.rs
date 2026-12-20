@@ -150,6 +150,20 @@ fn cycle() -> Result<GymMesocycle, Failure> {
     )
 }
 
+/// The recovery from Monday 12 October, the term's last two weeks: *DL 1x
+/// Int*'s recovery session on the heavier day, and the leg press on *Squat 1x
+/// Int*'s on the lighter.
+fn recovery() -> Result<GymMesocycle, Failure> {
+    authored(
+        Date::new(2026, 10, 12)?,
+        Shape::Recovery {
+            programme: sbs("DL 1x Int")?,
+            weeks: 2,
+        },
+        None,
+    )
+}
+
 fn set(grams: u64, reps: u32, on: NormalisedSessionId) -> Result<CanonicalSet<RepCount>, Failure> {
     Ok(CanonicalSet {
         outcome: Attributed::new(Performed::Completed(Some(RepCount::new(reps)?)), on),
@@ -202,7 +216,7 @@ async fn ready(performed: Sessions<'_>) -> Result<(Prescriber, tempfile::TempDir
     let (directory, pool) = support::store::derived_and_authored().await?;
     let zone = corpus::zone()?;
 
-    let plan = mesocycle::named_plan("2026-autumn", vec![entry_test()?, cycle()?])?;
+    let plan = mesocycle::named_plan("2026-autumn", vec![entry_test()?, cycle()?, recovery()?])?;
     mesocycle::design(&pool).await?;
     Authoring::new(SqlitePlanStore::new(pool.clone(), zone.clone()))
         .author(&plan)
@@ -411,6 +425,53 @@ fn the_leg_press_week_two_amrap_moves_its_own_week_three() {
             vec![105_000; 6],
             "DL 1x Int week 3 is 6×3 on the minute at 70% of 150kg: nothing in \
              it moves the deadlift's maximum, and the leg press's does not either",
+        );
+    })
+    .expect("a runtime");
+}
+
+#[test]
+fn each_lift_recovers_on_its_own_programmes_easiest_day() {
+    corpus::block_on(async {
+        let tested = tested().expect("the entry week");
+        let (prescriber, _directory) = ready(&tested).await.expect("a store holding the plan");
+
+        let monday = prescriber
+            .prescribe(Date::new(2026, 10, 12).expect("a date"))
+            .await
+            .expect("the leg press's recovery session derives");
+        let friday = prescriber
+            .prescribe(Date::new(2026, 10, 16).expect("a date"))
+            .await
+            .expect("the deadlift's recovery session derives");
+
+        let (slot, lift) = lift_of(&monday).expect("a strength block");
+        assert_eq!(
+            (slot, lift.exercise_key()),
+            (SlotId::KneeDominant, "leg-press-machine")
+        );
+        let pressed = working_loads(lift).expect("absolute loads");
+        let (slot, lift) = lift_of(&friday).expect("a strength block");
+        assert_eq!(
+            (slot, lift.exercise_key()),
+            (SlotId::HipDominant, "deadlift-barbell")
+        );
+        let pulled = working_loads(lift).expect("absolute loads");
+        assert_eq!(
+            pressed,
+            vec![152_500; 3],
+            "Squat 1x Int's recovery session: three sets at 70% of the leg \
+             press's 220kg, on its plates",
+        );
+        assert_eq!(
+            pulled,
+            vec![105_000; 6],
+            "DL 1x Int's: six sets at 70% of the deadlift's 150kg",
+        );
+        assert_eq!(
+            filling(&monday, SlotId::HipDominant),
+            Some("back-extension-machine"),
+            "the leg press session keeps its hinge accessory",
         );
     })
     .expect("a runtime");
